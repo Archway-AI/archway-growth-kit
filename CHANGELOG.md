@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-14 (`@archwayai/sender-port`)
+
+### Changed
+
+- Aligned `CanonicalMessagingEvent` emissions with `archway.event.v1` consent semantics (`CanonicalConsentScope` / `CanonicalEventConsent`): marketing and review-request sends emit `consent: { scope: "marketing" }` (preserved across `reconcileUnknown(..., { action: "mark_sent" })`), transactional and support sends omit `consent` by default unless an explicit `consentScope` is supplied, and marketing-withdrawal suppressions (`unsubscribe`, `spam_complaint`, `manual_suppressed`) and spam complaints emit `consent: { scope: "analytics" }` so downstream consent gates preserve `identity.user_id` for marketing withdrawal cancellation while keeping analytics/service destinations active.
+- Replaced random UUID suppression event IDs with deterministic SHA-256 digests (`msg_sup_<32hex>`) keyed on `(workspaceId, reason, source, emailHmac[, idempotencyKey])`, and exported `RecordSuppressionParams` with backward-compatible optional `profileId`, `occurredAt`, `idempotencyKey`, and `consentScope`.
+
+### Fixed
+
+- Hardened `erased_tombstone` handling to fail closed (`identity.user_id: null`, `consent: { scope: "denied" }`) across later suppressions, feedback webhooks, concurrent mid-flight erasure races, and pending-event retries (persisting original `recipientEmailHmac` across idempotency and reconciliation records and committing accepted deliveries before fallible post-send suppression reads).
+- Added a cross-spec conformance suite against `@archwayai/connections-spec@^0.2.0` (root `devDependencies` only; `@archwayai/sender-port` remains zero-runtime-dependency pure TypeScript/ESM).
+
 ## [0.1.0] - 2026-12-13
 
 ### Added
