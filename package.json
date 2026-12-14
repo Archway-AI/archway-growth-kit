@@ -20,6 +20,7 @@
     "verify": "pnpm build && pnpm typecheck && pnpm lint && pnpm test && pnpm pack:check"
   },
   "devDependencies": {
+    "@archwayai/connections-spec": "^0.2.0",
     "oxlint": "1.88.0",
     "prettier": "3.9.10"
   }
