@@ -17,6 +17,12 @@ export type SuppressionReason =
   | "manual_suppressed"
   | "erased_tombstone";
 
+export type CanonicalConsentScope = "marketing" | "analytics" | "denied" | "unknown";
+
+export interface CanonicalEventConsent {
+  readonly scope: CanonicalConsentScope;
+}
+
 export interface SendEmailRequest {
   readonly idempotencyKey: string;
   readonly workspaceId: string;
@@ -36,6 +42,7 @@ export interface SendEmailRequest {
   readonly preferenceUrl?: string;
   readonly baseReceiptRef?: string;
   readonly hasMarketingConsent?: boolean;
+  readonly consentScope?: CanonicalConsentScope;
   readonly metadata: {
     readonly sourceApp: "campaigns" | "reviews" | "helpdesk";
     readonly campaignId?: string;
@@ -79,6 +86,7 @@ export interface CanonicalMessagingEvent {
     readonly session_id: null;
     readonly user_id: string | null;
   };
+  readonly consent?: CanonicalEventConsent;
   readonly properties: Record<string, unknown>;
 }
 
@@ -647,11 +655,23 @@ export interface MailFeedbackParams {
   readonly profileId?: string;
   readonly campaignId?: string;
   readonly occurredAt?: string;
+  readonly consentScope?: CanonicalConsentScope;
 }
 
 export type SesFeedbackParams = Omit<MailFeedbackParams, "provider"> & {
   readonly provider?: "ses" | "ses_tenant";
 };
+
+export interface RecordSuppressionParams {
+  readonly workspaceId: string;
+  readonly email: string;
+  readonly reason: SuppressionReason;
+  readonly source: string;
+  readonly profileId?: string;
+  readonly occurredAt?: string;
+  readonly idempotencyKey?: string;
+  readonly consentScope?: CanonicalConsentScope;
+}
 
 export interface PendingSentEventTemplate {
   readonly workspaceId: string;
@@ -660,6 +680,7 @@ export interface PendingSentEventTemplate {
   readonly reputationPool?: ReputationPool;
   readonly occurredAtMs: number;
   readonly recipientProfileId?: string;
+  readonly consentScope?: CanonicalConsentScope;
   readonly campaignId?: string;
   readonly journeyRunId?: string;
   readonly templateVersionId?: string;
@@ -682,6 +703,7 @@ function buildMessageSentEvent(
       session_id: null,
       user_id: template.recipientProfileId ?? null,
     },
+    ...(template.consentScope !== undefined ? { consent: { scope: template.consentScope } } : {}),
     properties: {
       channel: "email",
       message_id: providerMessageId,
@@ -1020,6 +1042,7 @@ export interface SenderPort {
     readonly email: string;
     readonly stream: MailStream;
     readonly hasMarketingConsent?: boolean;
+    readonly consentScope?: CanonicalConsentScope;
   }): Promise<
     | { readonly mailable: true }
     | {
@@ -1032,18 +1055,28 @@ export interface SenderPort {
       }
   >;
   send(req: SendEmailRequest): Promise<SendEmailResult>;
-  recordSuppression(params: {
-    readonly workspaceId: string;
-    readonly email: string;
-    readonly reason: SuppressionReason;
-    readonly source: string;
-  }): Promise<CanonicalMessagingEvent>;
+  recordSuppression(params: RecordSuppressionParams): Promise<CanonicalMessagingEvent>;
   handleFeedback(params: MailFeedbackParams): Promise<FeedbackResult>;
   handleSesFeedback(params: SesFeedbackParams): Promise<FeedbackResult>;
 }
 
 const isMarketingLike = (stream: MailStream): boolean =>
   stream === "marketing" || stream === "reviews_request";
+
+function resolveSuppressionConsentScope(
+  reason: SuppressionReason,
+  explicitScope?: CanonicalConsentScope,
+): CanonicalConsentScope | undefined {
+  if (reason === "erased_tombstone") {
+    return "denied";
+  }
+  if (reason === "unsubscribe" || reason === "spam_complaint" || reason === "manual_suppressed") {
+    return explicitScope !== undefined && explicitScope !== "marketing"
+      ? explicitScope
+      : "analytics";
+  }
+  return explicitScope;
+}
 
 function scopedIdempotencyKey(workspaceId: string, idempotencyKey: string): string {
   return `${encodeURIComponent(workspaceId)}:${idempotencyKey}`;
@@ -1164,6 +1197,7 @@ export class UnifiedSenderService implements SenderPort {
     readonly email: string;
     readonly stream: MailStream;
     readonly hasMarketingConsent?: boolean;
+    readonly consentScope?: CanonicalConsentScope;
   }): Promise<
     | { readonly mailable: true }
     | {
@@ -1189,7 +1223,10 @@ export class UnifiedSenderService implements SenderPort {
     }
 
     if (isMarketingLike(params.stream)) {
-      if (params.hasMarketingConsent !== true) {
+      if (
+        params.hasMarketingConsent !== true ||
+        (params.consentScope !== undefined && params.consentScope !== "marketing")
+      ) {
         return { mailable: false, reason: "missing_consent" };
       }
       const tenant = await this.deliverability.getStats(params.workspaceId);
@@ -1267,6 +1304,7 @@ export class UnifiedSenderService implements SenderPort {
         ...(req.hasMarketingConsent !== undefined
           ? { hasMarketingConsent: req.hasMarketingConsent }
           : {}),
+        ...(req.consentScope !== undefined ? { consentScope: req.consentScope } : {}),
       });
       if (!check.mailable) {
         // Temporary deliverability pauses must NOT be finalized in the idempotency cache so
@@ -1372,6 +1410,9 @@ export class UnifiedSenderService implements SenderPort {
       // separate transactional providers (e.g. Resend) must not dilute SES bounce/complaint rates,
       // while transactional/support mail sharing the same SES provider instance DOES share its pool.
       const countsForDeliverability = provider === this.marketingProvider;
+      const resolvedConsentScope: CanonicalConsentScope | undefined = marketingStream
+        ? "marketing"
+        : req.consentScope;
       const eventTemplate: PendingSentEventTemplate = {
         workspaceId: req.workspaceId,
         deliveryId,
@@ -1381,6 +1422,7 @@ export class UnifiedSenderService implements SenderPort {
         ...(req.recipientProfileId !== undefined
           ? { recipientProfileId: req.recipientProfileId }
           : {}),
+        ...(resolvedConsentScope !== undefined ? { consentScope: resolvedConsentScope } : {}),
         ...(req.metadata.campaignId !== undefined ? { campaignId: req.metadata.campaignId } : {}),
         ...(req.metadata.journeyRunId !== undefined
           ? { journeyRunId: req.metadata.journeyRunId }
@@ -1469,20 +1511,17 @@ export class UnifiedSenderService implements SenderPort {
     });
   }
 
-  async recordSuppression(params: {
-    readonly workspaceId: string;
-    readonly email: string;
-    readonly reason: SuppressionReason;
-    readonly source: string;
-  }): Promise<CanonicalMessagingEvent> {
+  async recordSuppression(params: RecordSuppressionParams): Promise<CanonicalMessagingEvent> {
     const hash = this.recipientEmailHmac(params.workspaceId, params.email);
-    const nowIso = new Date(this.now()).toISOString();
+    const parsedOccurredAt = params.occurredAt ? Date.parse(params.occurredAt) : Number.NaN;
+    const occurredAtMs = Number.isFinite(parsedOccurredAt) ? parsedOccurredAt : this.now();
+    const occurredAtIso = new Date(occurredAtMs).toISOString();
     await this.suppressions.putIfMoreSevere({
       workspaceId: params.workspaceId,
       emailHmac: hash,
       reason: params.reason,
       source: params.source,
-      suppressedAt: nowIso,
+      suppressedAt: occurredAtIso,
     });
     const eventName: CanonicalMessagingEvent["event_name"] =
       params.reason === "spam_complaint"
@@ -1490,15 +1529,29 @@ export class UnifiedSenderService implements SenderPort {
         : params.reason === "hard_bounce" || params.reason === "soft_bounce_threshold"
           ? "message_bounced"
           : "message_unsubscribed";
+    const supKeyParts: readonly string[] =
+      params.idempotencyKey !== undefined
+        ? [params.workspaceId, params.reason, params.source, hash, params.idempotencyKey]
+        : [params.workspaceId, params.reason, params.source, hash];
+    const suppressionDigest = createHash("sha256")
+      .update(JSON.stringify(supKeyParts), "utf8")
+      .digest("hex")
+      .slice(0, 32);
+    const consentScope = resolveSuppressionConsentScope(params.reason, params.consentScope);
     const ev: CanonicalMessagingEvent = {
       protocol_version: "archway.event.v1",
-      event_id: `msg_sup_${randomUUID()}`,
+      event_id: `msg_sup_${suppressionDigest}`,
       tenant_id: params.workspaceId,
       type: "track",
       event_name: eventName,
-      occurred_at: nowIso,
+      occurred_at: occurredAtIso,
       source: "server",
-      identity: { instance_id: null, session_id: null, user_id: null },
+      identity: {
+        instance_id: null,
+        session_id: null,
+        user_id: params.reason === "erased_tombstone" ? null : (params.profileId ?? null),
+      },
+      ...(consentScope !== undefined ? { consent: { scope: consentScope } } : {}),
       properties: { channel: "email", reason: params.reason, source: params.source },
     };
     await this.onEvent?.(ev);
@@ -1608,6 +1661,13 @@ export class UnifiedSenderService implements SenderPort {
             ? "message_complained"
             : "message_bounced";
 
+      const consentScope: CanonicalConsentScope | undefined =
+        params.kind === "complaint"
+          ? params.consentScope !== undefined && params.consentScope !== "marketing"
+            ? params.consentScope
+            : "analytics"
+          : params.consentScope;
+
       const ev: CanonicalMessagingEvent = {
         protocol_version: "archway.event.v1",
         event_id: feedbackEventId,
@@ -1621,6 +1681,7 @@ export class UnifiedSenderService implements SenderPort {
           session_id: null,
           user_id: params.profileId ?? null,
         },
+        ...(consentScope !== undefined ? { consent: { scope: consentScope } } : {}),
         properties: {
           channel: "email",
           message_id: params.providerMessageId,
