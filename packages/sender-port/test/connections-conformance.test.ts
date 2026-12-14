@@ -30,6 +30,8 @@ import type {
   CanonicalMessagingEvent,
   MailProviderDispatch,
   RecordSuppressionParams,
+  SuppressionStore,
+  TenantDeliverabilityStore,
 } from "../src/index.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
@@ -790,5 +792,302 @@ describe("@archwayai/sender-port <-> @archwayai/connections-spec conformance", (
     expect(emitted.at(-1)?.event_name).toBe("message_sent");
     expect(emitted.at(-1)?.identity.user_id).toBeNull();
     expect(emitted.at(-1)?.consent).toEqual({ scope: "denied" });
+  });
+
+  it("redacts tombstoned recipients across mismatched-recipient retries and mid-flight erasure races", async () => {
+    const t0 = Date.parse("2026-12-14T22:00:00.000Z");
+
+    // 1. Send to A -> sink fails -> tombstone A -> retry same idempotencyKey with address B.
+    //    Must look up A's original HMAC (not B's) and redact A's pending event!
+    {
+      const suppressions = new InMemorySuppressionStore();
+      const deliverability = new InMemoryTenantDeliverabilityStore({ now: () => t0 });
+      deliverability.seed(ws, {
+        status: "active",
+        physicalPostalAddress: "100 Congress Ave, Austin TX",
+      });
+      const idempotencyStore = new InMemorySendIdempotencyStore();
+      const emitted: CanonicalMessagingEvent[] = [];
+      let failOnce = true;
+      const sender = new UnifiedSenderService({
+        hmacSecret: secret,
+        suppressions,
+        deliverability,
+        marketingProvider: new CaptureMailProvider(),
+        defaultUnsubscribeBaseUrl: "https://unsub.acme.example",
+        idempotencyStore,
+        now: () => t0,
+        onEvent: (ev) => {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error("sink down");
+          }
+          emitted.push(ev);
+        },
+      });
+
+      const reqA = {
+        idempotencyKey: "mismatch:1",
+        workspaceId: ws,
+        tenantKey: "commerce:prod:shop1",
+        stream: "marketing" as const,
+        recipientProfileId: "prof_A",
+        toEmail: "alice@example.com",
+        fromName: "Acme",
+        fromEmail: "news@acme.example",
+        subject: "Hi",
+        html: "<p>Hi</p>",
+        text: "Hi",
+        unsubscribeToken: mintTokenFor(ws, "alice@example.com", { nowSec: Math.floor(t0 / 1000) }),
+        hasMarketingConsent: true,
+        metadata: { sourceApp: "campaigns" as const },
+      };
+      await expect(sender.send(reqA)).rejects.toThrow("sink down");
+      await sender.recordSuppression({
+        workspaceId: ws,
+        email: "alice@example.com",
+        reason: "erased_tombstone",
+        source: "customers/redact",
+      });
+      const countBefore = emitted.length;
+      const retryWithB = await sender.send({
+        ...reqA,
+        toEmail: "bob@example.com",
+        recipientProfileId: "prof_B",
+        unsubscribeToken: mintTokenFor(ws, "bob@example.com", { nowSec: Math.floor(t0 / 1000) }),
+      });
+      expect(retryWithB.status).toBe("sent");
+      expect(emitted).toHaveLength(countBefore + 1);
+      expect(emitted.at(-1)?.identity.user_id).toBeNull();
+      expect(emitted.at(-1)?.consent).toEqual({ scope: "denied" });
+
+      // Same invariant after reconcileUnknown(..., { action: "mark_sent" }) with a mismatched retry address.
+      const crashingProvider: MailProviderDispatch = {
+        provider: "capture",
+        async sendRaw() {
+          throw new Error("timeout after accept");
+        },
+      };
+      const reconEmitted: CanonicalMessagingEvent[] = [];
+      const reconStore = new InMemorySendIdempotencyStore();
+      const reconSender = new UnifiedSenderService({
+        hmacSecret: secret,
+        suppressions,
+        deliverability,
+        marketingProvider: crashingProvider,
+        defaultUnsubscribeBaseUrl: "https://unsub.acme.example",
+        idempotencyStore: reconStore,
+        now: () => t0,
+        onEvent: (ev) => {
+          reconEmitted.push(ev);
+        },
+      });
+      const reconReq = {
+        ...reqA,
+        idempotencyKey: "mismatch:recon",
+        toEmail: "carol@example.com",
+        recipientProfileId: "prof_C",
+        unsubscribeToken: mintTokenFor(ws, "carol@example.com", { nowSec: Math.floor(t0 / 1000) }),
+      };
+      await expect(reconSender.send(reconReq)).rejects.toThrow("timeout after accept");
+      expect(
+        reconStore.reconcileUnknown(`${encodeURIComponent(ws)}:mismatch:recon`, {
+          action: "mark_sent",
+          providerMessageId: "ses_recon_c",
+        }),
+      ).toBe(true);
+      await reconSender.recordSuppression({
+        workspaceId: ws,
+        email: "carol@example.com",
+        reason: "erased_tombstone",
+        source: "customers/redact",
+      });
+      const reconCountBefore = reconEmitted.length;
+      await reconSender.send({
+        ...reconReq,
+        toEmail: "bob@example.com",
+        recipientProfileId: "prof_B",
+        unsubscribeToken: mintTokenFor(ws, "bob@example.com", { nowSec: Math.floor(t0 / 1000) }),
+      });
+      expect(reconEmitted).toHaveLength(reconCountBefore + 1);
+      expect(reconEmitted.at(-1)?.identity.user_id).toBeNull();
+      expect(reconEmitted.at(-1)?.consent).toEqual({ scope: "denied" });
+    }
+
+    // 2. Erasure completes while provider.sendRaw is pending -> initial publication is redacted.
+    {
+      const suppressions = new InMemorySuppressionStore();
+      const deliverability = new InMemoryTenantDeliverabilityStore({ now: () => t0 });
+      deliverability.seed(ws, {
+        status: "active",
+        physicalPostalAddress: "100 Congress Ave, Austin TX",
+      });
+      const emitted: CanonicalMessagingEvent[] = [];
+      let midSendAction: (() => Promise<void>) | undefined;
+      const slowProvider: MailProviderDispatch = {
+        provider: "capture",
+        async sendRaw() {
+          await midSendAction?.();
+          return { providerMessageId: "cap_mid_erasure" };
+        },
+      };
+      const sender = new UnifiedSenderService({
+        hmacSecret: secret,
+        suppressions,
+        deliverability,
+        marketingProvider: slowProvider,
+        defaultUnsubscribeBaseUrl: "https://unsub.acme.example",
+        now: () => t0,
+        onEvent: (ev) => {
+          emitted.push(ev);
+        },
+      });
+      midSendAction = async () => {
+        await sender.recordSuppression({
+          workspaceId: ws,
+          email: "mid-send@example.com",
+          reason: "erased_tombstone",
+          source: "customers/redact",
+        });
+      };
+      const res = await sender.send({
+        idempotencyKey: "mid-send:1",
+        workspaceId: ws,
+        tenantKey: "commerce:prod:shop1",
+        stream: "marketing",
+        recipientProfileId: "prof_mid_send",
+        toEmail: "mid-send@example.com",
+        fromName: "Acme",
+        fromEmail: "news@acme.example",
+        subject: "Hi",
+        html: "<p>Hi</p>",
+        text: "Hi",
+        unsubscribeToken: mintTokenFor(ws, "mid-send@example.com", {
+          nowSec: Math.floor(t0 / 1000),
+        }),
+        hasMarketingConsent: true,
+        metadata: { sourceApp: "campaigns" },
+      });
+      expect(res.status).toBe("sent");
+      const sentEv = emitted.find((e) => e.event_name === "message_sent");
+      expect(sentEv).toBeDefined();
+      expect(sentEv?.identity.user_id).toBeNull();
+      expect(sentEv?.consent).toEqual({ scope: "denied" });
+    }
+
+    // 3. Unsubscribe succeeds (putIfMoreSevere -> true), then concurrent erasure lands before event build.
+    {
+      const inner = new InMemorySuppressionStore();
+      let preWriteGetCalls = 0;
+      let getCalls = 0;
+      const racingStore: SuppressionStore = {
+        async get(workspaceId, hash) {
+          getCalls += 1;
+          return inner.get(workspaceId, hash);
+        },
+        async putIfMoreSevere(record) {
+          preWriteGetCalls += getCalls;
+          const ok = await inner.putIfMoreSevere(record);
+          if (record.reason === "unsubscribe") {
+            // Simulate concurrent erasure landing right after unsubscribe's write succeeded.
+            await inner.putIfMoreSevere({
+              ...record,
+              reason: "erased_tombstone",
+              source: "customers/redact",
+            });
+          }
+          return ok;
+        },
+      };
+      const sender = new UnifiedSenderService({
+        hmacSecret: secret,
+        suppressions: racingStore,
+        deliverability: new InMemoryTenantDeliverabilityStore({ now: () => t0 }),
+        marketingProvider: new CaptureMailProvider(),
+        now: () => t0,
+      });
+      const unsubEv = await sender.recordSuppression({
+        workspaceId: ws,
+        email: "unsub-race@example.com",
+        reason: "unsubscribe",
+        source: "rfc8058_one_click",
+        profileId: "prof_unsub_race",
+      });
+      expect(preWriteGetCalls).toBe(0);
+      expect(unsubEv.identity.user_id).toBeNull();
+      expect(unsubEv.consent).toEqual({ scope: "denied" });
+    }
+
+    // 4. Erasure lands while handleFeedback awaits deliverability.recordComplaint / getStats.
+    {
+      const suppressions = new InMemorySuppressionStore();
+      const baseDeliv = new InMemoryTenantDeliverabilityStore({ now: () => t0 });
+      baseDeliv.seed(ws, {
+        status: "active",
+        physicalPostalAddress: "100 Congress Ave, Austin TX",
+        sent24h: 1000,
+      });
+      let onDeliverabilityWait: (() => Promise<void>) | undefined;
+      const racingDeliv: TenantDeliverabilityStore = {
+        async getStats(workspaceId) {
+          await onDeliverabilityWait?.();
+          return baseDeliv.getStats(workspaceId);
+        },
+        recordSent: (id, evId, atMs) => baseDeliv.recordSent(id, evId, atMs),
+        async recordComplaint(workspaceId, evId, atMs) {
+          await onDeliverabilityWait?.();
+          return baseDeliv.recordComplaint(workspaceId, evId, atMs);
+        },
+        recordHardBounce: (id, evId, atMs) => baseDeliv.recordHardBounce(id, evId, atMs),
+      };
+      const sender = new UnifiedSenderService({
+        hmacSecret: secret,
+        suppressions,
+        deliverability: racingDeliv,
+        marketingProvider: new CaptureMailProvider(),
+        now: () => t0,
+      });
+
+      onDeliverabilityWait = async () => {
+        onDeliverabilityWait = undefined;
+        await sender.recordSuppression({
+          workspaceId: ws,
+          email: "fb-complaint-race@example.com",
+          reason: "erased_tombstone",
+          source: "customers/redact",
+        });
+      };
+      const complaintRes = await sender.handleFeedback({
+        workspaceId: ws,
+        email: "fb-complaint-race@example.com",
+        kind: "complaint",
+        provider: "ses",
+        providerMessageId: "ses_fb_race_c",
+        profileId: "prof_fb_race_c",
+      });
+      expect(complaintRes.event.identity.user_id).toBeNull();
+      expect(complaintRes.event.consent).toEqual({ scope: "denied" });
+
+      onDeliverabilityWait = async () => {
+        onDeliverabilityWait = undefined;
+        await sender.recordSuppression({
+          workspaceId: ws,
+          email: "fb-delivery-race@example.com",
+          reason: "erased_tombstone",
+          source: "customers/redact",
+        });
+      };
+      const deliveryRes = await sender.handleFeedback({
+        workspaceId: ws,
+        email: "fb-delivery-race@example.com",
+        kind: "delivery",
+        provider: "ses",
+        providerMessageId: "ses_fb_race_d",
+        profileId: "prof_fb_race_d",
+        consentScope: "marketing",
+      });
+      expect(deliveryRes.event.identity.user_id).toBeNull();
+      expect(deliveryRes.event.consent).toEqual({ scope: "denied" });
+    }
   });
 });

@@ -679,6 +679,7 @@ export interface PendingSentEventTemplate {
   readonly provider: MailProviderDispatch["provider"];
   readonly reputationPool?: ReputationPool;
   readonly occurredAtMs: number;
+  readonly recipientEmailHmac?: string;
   readonly recipientProfileId?: string;
   readonly consentScope?: CanonicalConsentScope;
   readonly campaignId?: string;
@@ -726,6 +727,7 @@ export interface SendIdempotencyRecord {
   readonly provider: MailProviderDispatch["provider"];
   readonly occurredAtMs: number;
   readonly countsForDeliverability: boolean;
+  readonly recipientEmailHmac?: string;
   readonly result: SendEmailResult;
   readonly sentRecorded: boolean;
   readonly eventPublished: boolean;
@@ -748,6 +750,7 @@ export interface SendIdempotencyRunContext {
     result: SendEmailResult,
     options?: {
       readonly workspaceId?: string;
+      readonly recipientEmailHmac?: string;
       readonly occurredAtMs?: number;
       readonly countsForDeliverability?: boolean;
       readonly sentRecorded?: boolean;
@@ -803,6 +806,8 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
       occurredAtMs: current.occurredAtMs,
     };
     const pendingEvent = buildMessageSentEvent(template, resolution.providerMessageId);
+    const recipientEmailHmac =
+      current.recipientEmailHmac ?? current.eventTemplate?.recipientEmailHmac;
     this.records.set(scopedKey, {
       state: "completed",
       workspaceId: current.workspaceId,
@@ -810,6 +815,7 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
       provider: current.provider,
       occurredAtMs: current.occurredAtMs,
       countsForDeliverability: current.countsForDeliverability,
+      ...(recipientEmailHmac !== undefined ? { recipientEmailHmac } : {}),
       result: {
         ok: true,
         deliveryId: current.deliveryId,
@@ -842,6 +848,8 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
     if (active) return active;
 
     if (cached && cached.state === "dispatching") {
+      const recipientEmailHmac =
+        cached.recipientEmailHmac ?? cached.eventTemplate?.recipientEmailHmac;
       const unknownRecord: SendIdempotencyRecord = {
         state: "unknown",
         workspaceId: cached.workspaceId,
@@ -849,6 +857,7 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
         provider: cached.provider,
         occurredAtMs: cached.occurredAtMs,
         countsForDeliverability: cached.countsForDeliverability,
+        ...(recipientEmailHmac !== undefined ? { recipientEmailHmac } : {}),
         result: {
           ok: false,
           deliveryId: cached.deliveryId,
@@ -882,6 +891,9 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
               provider,
               occurredAtMs,
               countsForDeliverability,
+              ...(eventTemplate.recipientEmailHmac !== undefined
+                ? { recipientEmailHmac: eventTemplate.recipientEmailHmac }
+                : {}),
               result: {
                 ok: false,
                 deliveryId,
@@ -896,6 +908,8 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
           markDispatchUnknown: () => {
             const current = this.records.get(scopedKey);
             if (current && current.state === "dispatching") {
+              const recipientEmailHmac =
+                current.recipientEmailHmac ?? current.eventTemplate?.recipientEmailHmac;
               this.records.set(scopedKey, {
                 state: "unknown",
                 workspaceId: current.workspaceId,
@@ -903,6 +917,7 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
                 provider: current.provider,
                 occurredAtMs: current.occurredAtMs,
                 countsForDeliverability: current.countsForDeliverability,
+                ...(recipientEmailHmac !== undefined ? { recipientEmailHmac } : {}),
                 result: {
                   ok: false,
                   deliveryId: current.deliveryId,
@@ -923,6 +938,10 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
             const occurredAtMs = options?.occurredAtMs ?? existing?.occurredAtMs ?? Date.now();
             const countsForDeliverability =
               options?.countsForDeliverability ?? existing?.countsForDeliverability ?? false;
+            const recipientEmailHmac =
+              options?.recipientEmailHmac ??
+              existing?.recipientEmailHmac ??
+              existing?.eventTemplate?.recipientEmailHmac;
             this.records.set(scopedKey, {
               state: "completed",
               workspaceId,
@@ -930,6 +949,7 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
               provider: result.provider,
               occurredAtMs,
               countsForDeliverability,
+              ...(recipientEmailHmac !== undefined ? { recipientEmailHmac } : {}),
               result,
               sentRecorded: options?.sentRecorded ?? true,
               eventPublished: options?.eventPublished ?? true,
@@ -954,6 +974,9 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
                 provider: current.provider,
                 occurredAtMs: current.occurredAtMs,
                 countsForDeliverability: current.countsForDeliverability,
+                ...(current.recipientEmailHmac !== undefined
+                  ? { recipientEmailHmac: current.recipientEmailHmac }
+                  : {}),
                 result: current.result,
                 sentRecorded: current.sentRecorded,
                 eventPublished: true,
@@ -1203,6 +1226,23 @@ export class UnifiedSenderService implements SenderPort {
     return emailHmac(this.workspaceKey(workspaceId), email);
   }
 
+  private async isTombstonedRecipient(
+    workspaceId: string,
+    recipientHash: string,
+  ): Promise<boolean> {
+    return (await this.suppressions.get(workspaceId, recipientHash))?.reason === "erased_tombstone";
+  }
+
+  private async sanitizeForTombstone(
+    workspaceId: string,
+    recipientHash: string,
+    ev: CanonicalMessagingEvent,
+  ): Promise<CanonicalMessagingEvent> {
+    return (await this.isTombstonedRecipient(workspaceId, recipientHash))
+      ? redactTombstonedEvent(ev)
+      : ev;
+  }
+
   async checkMailability(params: {
     readonly workspaceId: string;
     readonly email: string;
@@ -1291,12 +1331,16 @@ export class UnifiedSenderService implements SenderPort {
         if (!ctx.existing.eventPublished) {
           try {
             if (ctx.existing.pendingEvent && this.onEvent) {
-              const hash = this.recipientEmailHmac(req.workspaceId, req.toEmail);
-              const existingSuppression = await this.suppressions.get(req.workspaceId, hash);
-              const eventToPublish =
-                existingSuppression?.reason === "erased_tombstone"
-                  ? redactTombstonedEvent(ctx.existing.pendingEvent)
-                  : ctx.existing.pendingEvent;
+              const targetWorkspaceId = ctx.existing.workspaceId || req.workspaceId;
+              const originalRecipientHash =
+                ctx.existing.recipientEmailHmac ??
+                ctx.existing.eventTemplate?.recipientEmailHmac ??
+                this.recipientEmailHmac(targetWorkspaceId, req.toEmail);
+              const eventToPublish = await this.sanitizeForTombstone(
+                targetWorkspaceId,
+                originalRecipientHash,
+                ctx.existing.pendingEvent,
+              );
               await this.onEvent(eventToPublish);
             }
             await ctx.markEventPublished();
@@ -1427,6 +1471,7 @@ export class UnifiedSenderService implements SenderPort {
       // separate transactional providers (e.g. Resend) must not dilute SES bounce/complaint rates,
       // while transactional/support mail sharing the same SES provider instance DOES share its pool.
       const countsForDeliverability = provider === this.marketingProvider;
+      const recipientHash = this.recipientEmailHmac(req.workspaceId, req.toEmail);
       const resolvedConsentScope: CanonicalConsentScope | undefined = marketingStream
         ? "marketing"
         : req.consentScope;
@@ -1436,6 +1481,7 @@ export class UnifiedSenderService implements SenderPort {
         provider: provider.provider,
         reputationPool: countsForDeliverability ? "marketing" : "transactional",
         occurredAtMs,
+        recipientEmailHmac: recipientHash,
         ...(req.recipientProfileId !== undefined
           ? { recipientProfileId: req.recipientProfileId }
           : {}),
@@ -1494,13 +1540,17 @@ export class UnifiedSenderService implements SenderPort {
       // Persist accepted delivery BEFORE fallible bookkeeping so retries never double-send,
       // while tracking sent-count recording and event publication independently.
       const hasEventSink = this.onEvent !== undefined;
+      const initialEvent = hasEventSink
+        ? await this.sanitizeForTombstone(req.workspaceId, recipientHash, sentEvent)
+        : sentEvent;
       await ctx.recordResult(result, {
         workspaceId: req.workspaceId,
+        recipientEmailHmac: recipientHash,
         occurredAtMs,
         countsForDeliverability,
         sentRecorded: !countsForDeliverability,
         eventPublished: !hasEventSink,
-        ...(hasEventSink ? { pendingEvent: sentEvent } : {}),
+        ...(hasEventSink ? { pendingEvent: initialEvent } : {}),
       });
 
       let bookkeepingError: unknown = null;
@@ -1514,7 +1564,12 @@ export class UnifiedSenderService implements SenderPort {
       }
       if (hasEventSink) {
         try {
-          await this.onEvent?.(sentEvent);
+          const eventToPublish = await this.sanitizeForTombstone(
+            req.workspaceId,
+            recipientHash,
+            initialEvent,
+          );
+          await this.onEvent?.(eventToPublish);
           await ctx.markEventPublished();
         } catch (err) {
           bookkeepingError ??= err;
@@ -1533,7 +1588,7 @@ export class UnifiedSenderService implements SenderPort {
     const parsedOccurredAt = params.occurredAt ? Date.parse(params.occurredAt) : Number.NaN;
     const occurredAtMs = Number.isFinite(parsedOccurredAt) ? parsedOccurredAt : this.now();
     const occurredAtIso = new Date(occurredAtMs).toISOString();
-    const persisted = await this.suppressions.putIfMoreSevere({
+    await this.suppressions.putIfMoreSevere({
       workspaceId: params.workspaceId,
       emailHmac: hash,
       reason: params.reason,
@@ -1542,8 +1597,7 @@ export class UnifiedSenderService implements SenderPort {
     });
     const isTombstoned =
       params.reason === "erased_tombstone" ||
-      (!persisted &&
-        (await this.suppressions.get(params.workspaceId, hash))?.reason === "erased_tombstone");
+      (await this.isTombstonedRecipient(params.workspaceId, hash));
     const eventName: CanonicalMessagingEvent["event_name"] =
       params.reason === "spam_complaint"
         ? "message_complained"
@@ -1631,8 +1685,7 @@ export class UnifiedSenderService implements SenderPort {
       if (ctx.existing) {
         if (!ctx.existing.eventPublished) {
           let result = ctx.existing.result;
-          const existingSuppression = await this.suppressions.get(params.workspaceId, hash);
-          if (existingSuppression?.reason === "erased_tombstone") {
+          if (await this.isTombstonedRecipient(params.workspaceId, hash)) {
             result = {
               ...result,
               event: redactTombstonedEvent(result.event),
@@ -1650,20 +1703,15 @@ export class UnifiedSenderService implements SenderPort {
       const occurredAtMs = Number.isFinite(parsedOccurredAt) ? parsedOccurredAt : this.now();
       const nowIso = new Date(occurredAtMs).toISOString();
       let evalRes: DeliverabilityEvaluation;
-      let isTombstoned = false;
 
       if (params.kind === "complaint") {
-        const persisted = await this.suppressions.putIfMoreSevere({
+        await this.suppressions.putIfMoreSevere({
           workspaceId: params.workspaceId,
           emailHmac: hash,
           reason: "spam_complaint",
           source: suppressionSource,
           suppressedAt: nowIso,
         });
-        if (!persisted) {
-          isTombstoned =
-            (await this.suppressions.get(params.workspaceId, hash))?.reason === "erased_tombstone";
-        }
         evalRes = countsForDeliverability
           ? await this.deliverability.recordComplaint(
               params.workspaceId,
@@ -1672,17 +1720,13 @@ export class UnifiedSenderService implements SenderPort {
             )
           : evaluateDeliverabilityHealth(await this.deliverability.getStats(params.workspaceId));
       } else if (params.kind === "hard_bounce") {
-        const persisted = await this.suppressions.putIfMoreSevere({
+        await this.suppressions.putIfMoreSevere({
           workspaceId: params.workspaceId,
           emailHmac: hash,
           reason: "hard_bounce",
           source: suppressionSource,
           suppressedAt: nowIso,
         });
-        if (!persisted) {
-          isTombstoned =
-            (await this.suppressions.get(params.workspaceId, hash))?.reason === "erased_tombstone";
-        }
         evalRes = countsForDeliverability
           ? await this.deliverability.recordHardBounce(
               params.workspaceId,
@@ -1691,12 +1735,14 @@ export class UnifiedSenderService implements SenderPort {
             )
           : evaluateDeliverabilityHealth(await this.deliverability.getStats(params.workspaceId));
       } else {
-        isTombstoned =
-          (await this.suppressions.get(params.workspaceId, hash))?.reason === "erased_tombstone";
         evalRes = evaluateDeliverabilityHealth(
           await this.deliverability.getStats(params.workspaceId),
         );
       }
+
+      // Resolve effective tombstone state AFTER all deliverability awaits settle so concurrent
+      // erasure cannot be missed when building, caching, or publishing the feedback event.
+      const isTombstoned = await this.isTombstonedRecipient(params.workspaceId, hash);
 
       const eventName: CanonicalMessagingEvent["event_name"] =
         params.kind === "delivery"
@@ -1741,11 +1787,15 @@ export class UnifiedSenderService implements SenderPort {
         },
       };
 
-      const result: FeedbackResult = { event: ev, deliverability: evalRes };
+      let result: FeedbackResult = { event: ev, deliverability: evalRes };
       const hasEventSink = this.onEvent !== undefined;
       await ctx.recordResult(result, { eventPublished: !hasEventSink });
       if (hasEventSink) {
-        await this.onEvent?.(ev);
+        if (!isTombstoned && (await this.isTombstonedRecipient(params.workspaceId, hash))) {
+          result = { ...result, event: redactTombstonedEvent(result.event) };
+          await ctx.recordResult(result, { eventPublished: false });
+        }
+        await this.onEvent?.(result.event);
         await ctx.markEventPublished();
       }
       return result;
