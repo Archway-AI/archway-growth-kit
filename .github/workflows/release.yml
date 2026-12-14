@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package to publish"
+        type: choice
+        options:
+          - all
+          - host-kit
+          - sender-port
+          - workflow-kit
+        default: all
+      dry_run:
+        description: "Run pnpm publish --dry-run only (do not publish to npm)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish @archwayai/${{ inputs.package }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm-publish
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm verify
+      - name: Publish package(s) in dependency order (OIDC Trusted Publisher or optional NPM_TOKEN)
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          TARGET: ${{ inputs.package }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > ~/.npmrc
+          fi
+          publish_one() {
+            local dir="$1"
+            local name version published
+            name=$(node -p "JSON.parse(require('node:fs').readFileSync('$dir/package.json', 'utf8')).name")
+            version=$(node -p "JSON.parse(require('node:fs').readFileSync('$dir/package.json', 'utf8')).version")
+            echo "=== Checking ${name}@${version} ($dir) ==="
+            published=$(npm view "${name}@${version}" version --registry https://registry.npmjs.org 2>/dev/null || true)
+            if [ "$published" = "$version" ]; then
+              echo "Skipping ${name}@${version} (already published on registry.npmjs.org)"
+              return
+            fi
+            if [ "$DRY_RUN" = "true" ]; then
+              (cd "$dir" && pnpm publish --access public --no-git-checks --dry-run)
+            else
+              (cd "$dir" && pnpm publish --access public --no-git-checks --provenance)
+            fi
+          }
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "host-kit" ]; then
+            publish_one packages/host-kit
+          fi
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "sender-port" ]; then
+            publish_one packages/sender-port
+          fi
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "workflow-kit" ]; then
+            publish_one packages/workflow-kit
+          fi

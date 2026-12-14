@@ -1,0 +1,61 @@
+{
+  "name": "@archwayai/sender-port",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "author": "Archway AI",
+  "description": "Shared mail delivery port, unified HMAC-SHA256 suppressions, RFC 8058 one-click unsubscribe, deliverability circuit breaker, and Resend/SES feedback webhook parsers",
+  "keywords": [
+    "archway",
+    "email",
+    "deliverability",
+    "rfc8058",
+    "suppressions",
+    "resend",
+    "ses",
+    "webhooks"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./webhooks": {
+      "types": "./dist/webhooks.d.ts",
+      "import": "./dist/webhooks.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Archway-AI/archway-growth-kit.git",
+    "directory": "packages/sender-port"
+  },
+  "bugs": {
+    "url": "https://github.com/Archway-AI/archway-growth-kit/issues"
+  },
+  "homepage": "https://github.com/Archway-AI/archway-growth-kit/tree/main/packages/sender-port#readme",
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5"
+  }
+}

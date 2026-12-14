@@ -1,0 +1,148 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const ROOT = resolve(import.meta.dirname, "..");
+const PACKAGES = [
+  {
+    dir: "packages/host-kit",
+    name: "@archwayai/host-kit",
+    requiredFiles: [
+      "package/LICENSE",
+      "package/NOTICE",
+      "package/README.md",
+      "package/package.json",
+      "package/dist/index.js",
+      "package/dist/index.d.ts",
+      "package/dist/hosts/index.js",
+      "package/dist/oauth/index.js",
+      "package/dist/webhooks/index.js",
+      "package/dist/tenancy/index.js",
+      "package/dist/tokens/index.js",
+      "package/dist/machine/index.js",
+      "package/dist/testing/index.js",
+    ],
+    smokeImports: [
+      "dist/index.js",
+      "dist/hosts/index.js",
+      "dist/oauth/index.js",
+      "dist/webhooks/index.js",
+      "dist/tenancy/index.js",
+      "dist/tokens/index.js",
+      "dist/machine/index.js",
+      "dist/testing/index.js",
+    ],
+  },
+  {
+    dir: "packages/sender-port",
+    name: "@archwayai/sender-port",
+    requiredFiles: [
+      "package/LICENSE",
+      "package/NOTICE",
+      "package/README.md",
+      "package/package.json",
+      "package/dist/index.js",
+      "package/dist/index.d.ts",
+      "package/dist/webhooks.js",
+      "package/dist/webhooks.d.ts",
+    ],
+    smokeImports: ["dist/index.js", "dist/webhooks.js"],
+  },
+  {
+    dir: "packages/workflow-kit",
+    name: "@archwayai/workflow-kit",
+    requiredFiles: [
+      "package/LICENSE",
+      "package/NOTICE",
+      "package/README.md",
+      "package/package.json",
+      "package/dist/index.js",
+      "package/dist/index.d.ts",
+      "package/dist/postgres-runner.js",
+      "package/dist/temporal-adapter.js",
+      "package/dist/schema.js",
+    ],
+    smokeImports: [
+      "dist/index.js",
+      "dist/postgres-runner.js",
+      "dist/temporal-adapter.js",
+      "dist/schema.js",
+    ],
+  },
+];
+
+const FORBIDDEN_PATTERNS = [
+  /@archway-ai\//,
+  /\/Users\//,
+  /\/home\/[a-z0-9_-]+\//i,
+  /archwayai\.io/,
+  /workspace:/,
+];
+
+const workDir = mkdtempSync(join(tmpdir(), "archway-growth-kit-pack-"));
+
+try {
+  for (const pkg of PACKAGES) {
+    const pkgDir = join(ROOT, pkg.dir);
+    const out = execFileSync("pnpm", ["pack", "--pack-destination", workDir], {
+      cwd: pkgDir,
+      encoding: "utf8",
+    }).trim();
+    const tarball = out.split("\n").at(-1)?.trim();
+    if (!tarball || !tarball.endsWith(".tgz")) {
+      throw new Error(`Unexpected pnpm pack output for ${pkg.name}: ${out}`);
+    }
+
+    const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+
+    for (const required of pkg.requiredFiles) {
+      if (!entries.includes(required)) {
+        throw new Error(`${pkg.name}: missing required file in tarball: ${required}`);
+      }
+    }
+
+    const extractDir = join(workDir, pkg.dir.replaceAll("/", "_"));
+    execFileSync("mkdir", ["-p", extractDir]);
+    execFileSync("tar", ["-xzf", tarball, "-C", extractDir]);
+
+    const packedPkg = JSON.parse(readFileSync(join(extractDir, "package/package.json"), "utf8"));
+    if (packedPkg.name !== pkg.name) {
+      throw new Error(`Expected packed name ${pkg.name}, got ${packedPkg.name}`);
+    }
+    if (packedPkg.license !== "Apache-2.0") {
+      throw new Error(`${pkg.name}: expected Apache-2.0 license`);
+    }
+    if (packedPkg.private) {
+      throw new Error(`${pkg.name}: must not have private: true`);
+    }
+
+    for (const entry of entries) {
+      const fullPath = join(extractDir, entry);
+      if (!statSync(fullPath).isFile()) continue;
+      const text = readFileSync(fullPath, "utf8");
+      for (const pattern of FORBIDDEN_PATTERNS) {
+        if (pattern.test(text)) {
+          throw new Error(`${pkg.name}: forbidden pattern ${pattern} matched in ${entry}`);
+        }
+      }
+    }
+
+    for (const rel of pkg.smokeImports) {
+      const mod = await import(pathToFileURL(join(pkgDir, rel)).href);
+      if (Object.keys(mod).length === 0) {
+        throw new Error(`${pkg.name}: smoke import ${rel} had no runtime exports`);
+      }
+    }
+
+    console.log(
+      `PASS ${pkg.name}@${packedPkg.version} (${entries.length} files, ${pkg.smokeImports.length} ESM imports verified)`,
+    );
+  }
+} finally {
+  rmSync(workDir, { recursive: true, force: true });
+}

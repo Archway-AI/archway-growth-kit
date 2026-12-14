@@ -1,0 +1,73 @@
+{
+  "name": "@archwayai/workflow-kit",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "author": "Archway AI",
+  "description": "Dual-runtime durable workflow kit (Postgres 18 SKIP LOCKED default + Temporal adapter seam) with IDs-only payload guards and safe side-effect recovery",
+  "keywords": [
+    "archway",
+    "workflow",
+    "durable-execution",
+    "postgres",
+    "skip-locked",
+    "temporal",
+    "state-machine"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./postgres": {
+      "types": "./dist/postgres-runner.d.ts",
+      "import": "./dist/postgres-runner.js"
+    },
+    "./temporal": {
+      "types": "./dist/temporal-adapter.d.ts",
+      "import": "./dist/temporal-adapter.js"
+    },
+    "./schema": {
+      "types": "./dist/schema.d.ts",
+      "import": "./dist/schema.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Archway-AI/archway-growth-kit.git",
+    "directory": "packages/workflow-kit"
+  },
+  "bugs": {
+    "url": "https://github.com/Archway-AI/archway-growth-kit/issues"
+  },
+  "homepage": "https://github.com/Archway-AI/archway-growth-kit/tree/main/packages/workflow-kit#readme",
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@archwayai/host-kit": "workspace:^"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5"
+  }
+}
