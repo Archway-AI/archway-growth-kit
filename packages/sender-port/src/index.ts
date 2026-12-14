@@ -1540,9 +1540,6 @@ export class UnifiedSenderService implements SenderPort {
       // Persist accepted delivery BEFORE fallible bookkeeping so retries never double-send,
       // while tracking sent-count recording and event publication independently.
       const hasEventSink = this.onEvent !== undefined;
-      const initialEvent = hasEventSink
-        ? await this.sanitizeForTombstone(req.workspaceId, recipientHash, sentEvent)
-        : sentEvent;
       await ctx.recordResult(result, {
         workspaceId: req.workspaceId,
         recipientEmailHmac: recipientHash,
@@ -1550,7 +1547,7 @@ export class UnifiedSenderService implements SenderPort {
         countsForDeliverability,
         sentRecorded: !countsForDeliverability,
         eventPublished: !hasEventSink,
-        ...(hasEventSink ? { pendingEvent: initialEvent } : {}),
+        ...(hasEventSink ? { pendingEvent: sentEvent } : {}),
       });
 
       let bookkeepingError: unknown = null;
@@ -1567,7 +1564,7 @@ export class UnifiedSenderService implements SenderPort {
           const eventToPublish = await this.sanitizeForTombstone(
             req.workspaceId,
             recipientHash,
-            initialEvent,
+            sentEvent,
           );
           await this.onEvent?.(eventToPublish);
           await ctx.markEventPublished();

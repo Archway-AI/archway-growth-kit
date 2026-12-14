@@ -1089,5 +1089,74 @@ describe("@archwayai/sender-port <-> @archwayai/connections-spec conformance", (
       expect(deliveryRes.event.identity.user_id).toBeNull();
       expect(deliveryRes.event.consent).toEqual({ scope: "denied" });
     }
+
+    // 5. Transient suppression-store read outage after sendRaw acceptance MUST NOT leave the send
+    //    stuck in dispatching/unknown; recordResult commits first and retry publishes cleanly once.
+    {
+      const inner = new InMemorySuppressionStore();
+      let getCount = 0;
+      let failPostSendRead = true;
+      const flakySuppressionStore: SuppressionStore = {
+        async get(workspaceId, hash) {
+          getCount += 1;
+          // 1st get is checkMailability before sendRaw; 2nd get is the post-accept tombstone check.
+          if (getCount === 2 && failPostSendRead) {
+            failPostSendRead = false;
+            throw new Error("suppression store transiently unavailable");
+          }
+          return inner.get(workspaceId, hash);
+        },
+        putIfMoreSevere: (record) => inner.putIfMoreSevere(record),
+      };
+      const deliverability = new InMemoryTenantDeliverabilityStore({ now: () => t0 });
+      deliverability.seed(ws, {
+        status: "active",
+        physicalPostalAddress: "100 Congress Ave, Austin TX",
+      });
+      const provider = new CaptureMailProvider();
+      const emitted: CanonicalMessagingEvent[] = [];
+      const sender = new UnifiedSenderService({
+        hmacSecret: secret,
+        suppressions: flakySuppressionStore,
+        deliverability,
+        marketingProvider: provider,
+        defaultUnsubscribeBaseUrl: "https://unsub.acme.example",
+        now: () => t0,
+        onEvent: (ev) => {
+          emitted.push(ev);
+        },
+      });
+      const req = {
+        idempotencyKey: "post-accept-flaky-read:1",
+        workspaceId: ws,
+        tenantKey: "commerce:prod:shop1",
+        stream: "marketing" as const,
+        recipientProfileId: "prof_flaky_read",
+        toEmail: "flaky-read@example.com",
+        fromName: "Acme",
+        fromEmail: "news@acme.example",
+        subject: "Hi",
+        html: "<p>Hi</p>",
+        text: "Hi",
+        unsubscribeToken: mintTokenFor(ws, "flaky-read@example.com", {
+          nowSec: Math.floor(t0 / 1000),
+        }),
+        hasMarketingConsent: true,
+        metadata: { sourceApp: "campaigns" as const },
+      };
+
+      await expect(sender.send(req)).rejects.toThrow("suppression store transiently unavailable");
+      expect(provider.sent).toHaveLength(1);
+      expect(emitted).toHaveLength(0);
+
+      // Retry MUST recover cleanly as "sent" (not "unknown"), without re-sending, and publish once.
+      const recovered = await sender.send(req);
+      expect(recovered.status).toBe("sent");
+      expect(recovered.providerMessageId).toBe(provider.sent[0]?.providerMessageId);
+      expect(provider.sent).toHaveLength(1);
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]?.consent).toEqual({ scope: "marketing" });
+      expect((await deliverability.getStats(ws)).sent24h).toBe(1);
+    }
   });
 });
