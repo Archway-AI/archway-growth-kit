@@ -1078,6 +1078,17 @@ function resolveSuppressionConsentScope(
   return explicitScope;
 }
 
+function redactTombstonedEvent(ev: CanonicalMessagingEvent): CanonicalMessagingEvent {
+  return {
+    ...ev,
+    identity: {
+      ...ev.identity,
+      user_id: null,
+    },
+    consent: { scope: "denied" },
+  };
+}
+
 function scopedIdempotencyKey(workspaceId: string, idempotencyKey: string): string {
   return `${encodeURIComponent(workspaceId)}:${idempotencyKey}`;
 }
@@ -1280,7 +1291,13 @@ export class UnifiedSenderService implements SenderPort {
         if (!ctx.existing.eventPublished) {
           try {
             if (ctx.existing.pendingEvent && this.onEvent) {
-              await this.onEvent(ctx.existing.pendingEvent);
+              const hash = this.recipientEmailHmac(req.workspaceId, req.toEmail);
+              const existingSuppression = await this.suppressions.get(req.workspaceId, hash);
+              const eventToPublish =
+                existingSuppression?.reason === "erased_tombstone"
+                  ? redactTombstonedEvent(ctx.existing.pendingEvent)
+                  : ctx.existing.pendingEvent;
+              await this.onEvent(eventToPublish);
             }
             await ctx.markEventPublished();
           } catch (err) {
@@ -1516,13 +1533,17 @@ export class UnifiedSenderService implements SenderPort {
     const parsedOccurredAt = params.occurredAt ? Date.parse(params.occurredAt) : Number.NaN;
     const occurredAtMs = Number.isFinite(parsedOccurredAt) ? parsedOccurredAt : this.now();
     const occurredAtIso = new Date(occurredAtMs).toISOString();
-    await this.suppressions.putIfMoreSevere({
+    const persisted = await this.suppressions.putIfMoreSevere({
       workspaceId: params.workspaceId,
       emailHmac: hash,
       reason: params.reason,
       source: params.source,
       suppressedAt: occurredAtIso,
     });
+    const isTombstoned =
+      params.reason === "erased_tombstone" ||
+      (!persisted &&
+        (await this.suppressions.get(params.workspaceId, hash))?.reason === "erased_tombstone");
     const eventName: CanonicalMessagingEvent["event_name"] =
       params.reason === "spam_complaint"
         ? "message_complained"
@@ -1537,7 +1558,9 @@ export class UnifiedSenderService implements SenderPort {
       .update(JSON.stringify(supKeyParts), "utf8")
       .digest("hex")
       .slice(0, 32);
-    const consentScope = resolveSuppressionConsentScope(params.reason, params.consentScope);
+    const consentScope: CanonicalConsentScope | undefined = isTombstoned
+      ? "denied"
+      : resolveSuppressionConsentScope(params.reason, params.consentScope);
     const ev: CanonicalMessagingEvent = {
       protocol_version: "archway.event.v1",
       event_id: `msg_sup_${suppressionDigest}`,
@@ -1549,7 +1572,7 @@ export class UnifiedSenderService implements SenderPort {
       identity: {
         instance_id: null,
         session_id: null,
-        user_id: params.reason === "erased_tombstone" ? null : (params.profileId ?? null),
+        user_id: isTombstoned ? null : (params.profileId ?? null),
       },
       ...(consentScope !== undefined ? { consent: { scope: consentScope } } : {}),
       properties: { channel: "email", reason: params.reason, source: params.source },
@@ -1607,8 +1630,18 @@ export class UnifiedSenderService implements SenderPort {
     return this.feedbackDedupeStore.runOnce(dedupeKey, async (ctx) => {
       if (ctx.existing) {
         if (!ctx.existing.eventPublished) {
-          await this.onEvent?.(ctx.existing.result.event);
+          let result = ctx.existing.result;
+          const existingSuppression = await this.suppressions.get(params.workspaceId, hash);
+          if (existingSuppression?.reason === "erased_tombstone") {
+            result = {
+              ...result,
+              event: redactTombstonedEvent(result.event),
+            };
+            await ctx.recordResult(result, { eventPublished: false });
+          }
+          await this.onEvent?.(result.event);
           await ctx.markEventPublished();
+          return result;
         }
         return ctx.existing.result;
       }
@@ -1617,15 +1650,20 @@ export class UnifiedSenderService implements SenderPort {
       const occurredAtMs = Number.isFinite(parsedOccurredAt) ? parsedOccurredAt : this.now();
       const nowIso = new Date(occurredAtMs).toISOString();
       let evalRes: DeliverabilityEvaluation;
+      let isTombstoned = false;
 
       if (params.kind === "complaint") {
-        await this.suppressions.putIfMoreSevere({
+        const persisted = await this.suppressions.putIfMoreSevere({
           workspaceId: params.workspaceId,
           emailHmac: hash,
           reason: "spam_complaint",
           source: suppressionSource,
           suppressedAt: nowIso,
         });
+        if (!persisted) {
+          isTombstoned =
+            (await this.suppressions.get(params.workspaceId, hash))?.reason === "erased_tombstone";
+        }
         evalRes = countsForDeliverability
           ? await this.deliverability.recordComplaint(
               params.workspaceId,
@@ -1634,13 +1672,17 @@ export class UnifiedSenderService implements SenderPort {
             )
           : evaluateDeliverabilityHealth(await this.deliverability.getStats(params.workspaceId));
       } else if (params.kind === "hard_bounce") {
-        await this.suppressions.putIfMoreSevere({
+        const persisted = await this.suppressions.putIfMoreSevere({
           workspaceId: params.workspaceId,
           emailHmac: hash,
           reason: "hard_bounce",
           source: suppressionSource,
           suppressedAt: nowIso,
         });
+        if (!persisted) {
+          isTombstoned =
+            (await this.suppressions.get(params.workspaceId, hash))?.reason === "erased_tombstone";
+        }
         evalRes = countsForDeliverability
           ? await this.deliverability.recordHardBounce(
               params.workspaceId,
@@ -1649,6 +1691,8 @@ export class UnifiedSenderService implements SenderPort {
             )
           : evaluateDeliverabilityHealth(await this.deliverability.getStats(params.workspaceId));
       } else {
+        isTombstoned =
+          (await this.suppressions.get(params.workspaceId, hash))?.reason === "erased_tombstone";
         evalRes = evaluateDeliverabilityHealth(
           await this.deliverability.getStats(params.workspaceId),
         );
@@ -1661,8 +1705,9 @@ export class UnifiedSenderService implements SenderPort {
             ? "message_complained"
             : "message_bounced";
 
-      const consentScope: CanonicalConsentScope | undefined =
-        params.kind === "complaint"
+      const consentScope: CanonicalConsentScope | undefined = isTombstoned
+        ? "denied"
+        : params.kind === "complaint"
           ? params.consentScope !== undefined && params.consentScope !== "marketing"
             ? params.consentScope
             : "analytics"
@@ -1679,7 +1724,7 @@ export class UnifiedSenderService implements SenderPort {
         identity: {
           instance_id: null,
           session_id: null,
-          user_id: params.profileId ?? null,
+          user_id: isTombstoned ? null : (params.profileId ?? null),
         },
         ...(consentScope !== undefined ? { consent: { scope: consentScope } } : {}),
         properties: {

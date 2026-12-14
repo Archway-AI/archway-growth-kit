@@ -2288,6 +2288,7 @@ describe("@archwayai/sender-port", () => {
 
   it("uses atomic conditional putIfMoreSevere on SuppressionStore without racy get-then-put", async () => {
     let getCalls = 0;
+    let preWriteGetCalls = 0;
     let conditionalCalls = 0;
     const rows = new Map<string, SuppressionRecord>();
     const atomicStore: SuppressionStore = {
@@ -2296,6 +2297,7 @@ describe("@archwayai/sender-port", () => {
         return rows.get(`${workspaceId}:${hash}`) ?? null;
       },
       async putIfMoreSevere(record) {
+        preWriteGetCalls += getCalls;
         conditionalCalls += 1;
         const key = `${record.workspaceId}:${record.emailHmac}`;
         const existing = rows.get(key) ?? null;
@@ -2314,7 +2316,7 @@ describe("@archwayai/sender-port", () => {
     });
 
     // Concurrent erasure + unsubscribe writes invoke putIfMoreSevere directly with ZERO pre-read get() calls.
-    await Promise.all([
+    const [, unsubEv] = await Promise.all([
       sender.recordSuppression({
         workspaceId: ws,
         email: "race@example.com",
@@ -2326,11 +2328,15 @@ describe("@archwayai/sender-port", () => {
         email: "race@example.com",
         reason: "unsubscribe",
         source: "rfc8058_one_click",
+        profileId: "prof_race_erased",
       }),
     ]);
 
-    expect(getCalls).toBe(0);
+    expect(preWriteGetCalls).toBe(0);
     expect(conditionalCalls).toBe(2);
+    // When unsubscribe loses the race to erased_tombstone, its event also redacts identity + consent.
+    expect(unsubEv.identity.user_id).toBeNull();
+    expect(unsubEv.consent).toEqual({ scope: "denied" });
 
     // Erasure tombstone wins and blocks support mail.
     expect(

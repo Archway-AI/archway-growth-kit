@@ -630,4 +630,165 @@ describe("@archwayai/sender-port <-> @archwayai/connections-spec conformance", (
     });
     expect(complaintDenied.event.consent).toEqual({ scope: "denied" });
   });
+
+  it("forces null user_id and denied consent when tombstoned recipients receive later suppressions, feedback, or pending-event retries", async () => {
+    const t0 = Date.parse("2026-12-14T21:00:00.000Z");
+    const suppressions = new InMemorySuppressionStore();
+    const deliverability = new InMemoryTenantDeliverabilityStore({ now: () => t0 });
+    deliverability.seed(ws, {
+      status: "active",
+      physicalPostalAddress: "100 Congress Ave, Austin TX",
+      sent24h: 1000,
+    });
+    const emitted: CanonicalMessagingEvent[] = [];
+    let failNextEvent = false;
+    const sender = new UnifiedSenderService({
+      hmacSecret: secret,
+      suppressions,
+      deliverability,
+      marketingProvider: new CaptureMailProvider(),
+      defaultUnsubscribeBaseUrl: "https://unsub.acme.example",
+      now: () => t0,
+      onEvent: (ev) => {
+        if (failNextEvent) {
+          failNextEvent = false;
+          throw new Error("sink transiently down");
+        }
+        emitted.push(ev);
+      },
+    });
+
+    // 1. Tombstone recipient first, then attempt lower-severity suppressions & feedback with profileId.
+    await sender.recordSuppression({
+      workspaceId: ws,
+      email: "erased-later@example.com",
+      reason: "erased_tombstone",
+      source: "customers/redact",
+    });
+
+    for (const reason of ["unsubscribe", "spam_complaint", "hard_bounce"] as const) {
+      const ev = await sender.recordSuppression({
+        workspaceId: ws,
+        email: "erased-later@example.com",
+        reason,
+        source: "delayed_event",
+        profileId: "prof_erased_must_not_leak",
+        consentScope: "analytics",
+      });
+      expect(ev.identity.user_id).toBeNull();
+      expect(ev.consent).toEqual({ scope: "denied" });
+      const parsed = parseEvent(ev);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) {
+        expect(effectiveScope(parsed.event.consent)).toBe("denied");
+        expect(personKeys(applyConsentGate(parsed.event))).toEqual([]);
+      }
+    }
+
+    for (const kind of ["complaint", "hard_bounce", "soft_bounce", "delivery"] as const) {
+      const fb = await sender.handleFeedback({
+        workspaceId: ws,
+        email: "erased-later@example.com",
+        kind,
+        provider: "ses",
+        providerMessageId: `ses_post_erasure_${kind}`,
+        profileId: "prof_erased_must_not_leak",
+        consentScope: "marketing",
+      });
+      expect(fb.event.identity.user_id).toBeNull();
+      expect(fb.event.consent).toEqual({ scope: "denied" });
+      const parsed = parseEvent(fb.event);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) {
+        expect(effectiveScope(parsed.event.consent)).toBe("denied");
+        expect(personKeys(applyConsentGate(parsed.event))).toEqual([]);
+      }
+    }
+
+    // 2. Non-erasure higher-severity suppression (hard_bounce) still preserves profileId + analytics on unsubscribe.
+    await sender.recordSuppression({
+      workspaceId: ws,
+      email: "hard-bounced@example.com",
+      reason: "hard_bounce",
+      source: "ses_feedback",
+    });
+    const unsubAfterBounce = await sender.recordSuppression({
+      workspaceId: ws,
+      email: "hard-bounced@example.com",
+      reason: "unsubscribe",
+      source: "rfc8058_one_click",
+      profileId: "prof_bounced_not_erased",
+    });
+    expect(unsubAfterBounce.identity.user_id).toBe("prof_bounced_not_erased");
+    expect(unsubAfterBounce.consent).toEqual({ scope: "analytics" });
+
+    // 3. Pending-event retry after erasure on handleFeedback redacts both emitted event and cached result.
+    failNextEvent = true;
+    const retryFbParams = {
+      workspaceId: ws,
+      email: "pending-fb@example.com",
+      kind: "complaint" as const,
+      provider: "ses" as const,
+      providerMessageId: "ses_pending_fb_1",
+      profileId: "prof_pending_fb",
+    };
+    await expect(sender.handleFeedback(retryFbParams)).rejects.toThrow("sink transiently down");
+
+    await sender.recordSuppression({
+      workspaceId: ws,
+      email: "pending-fb@example.com",
+      reason: "erased_tombstone",
+      source: "customers/redact",
+    });
+
+    const countBeforeFbRetry = emitted.length;
+    const retriedFb = await sender.handleFeedback(retryFbParams);
+    expect(retriedFb.event.identity.user_id).toBeNull();
+    expect(retriedFb.event.consent).toEqual({ scope: "denied" });
+    expect(emitted).toHaveLength(countBeforeFbRetry + 1);
+    expect(emitted.at(-1)?.identity.user_id).toBeNull();
+    expect(emitted.at(-1)?.consent).toEqual({ scope: "denied" });
+
+    // Subsequent cached fast-return also returns the redacted event.
+    const cachedFb = await sender.handleFeedback(retryFbParams);
+    expect(cachedFb.event.identity.user_id).toBeNull();
+    expect(cachedFb.event.consent).toEqual({ scope: "denied" });
+
+    // 4. Pending-event retry after erasure on send() redacts the delayed message_sent publication.
+    failNextEvent = true;
+    const pendingSendReq = {
+      idempotencyKey: "pending:send:erased",
+      workspaceId: ws,
+      tenantKey: "commerce:prod:shop1",
+      stream: "marketing" as const,
+      recipientProfileId: "prof_pending_send",
+      toEmail: "pending-send@example.com",
+      fromName: "Acme",
+      fromEmail: "news@acme.example",
+      subject: "Hello",
+      html: "<p>Hi</p>",
+      text: "Hi",
+      unsubscribeToken: mintTokenFor(ws, "pending-send@example.com", {
+        nowSec: Math.floor(t0 / 1000),
+      }),
+      hasMarketingConsent: true,
+      metadata: { sourceApp: "campaigns" as const },
+    };
+    await expect(sender.send(pendingSendReq)).rejects.toThrow("sink transiently down");
+
+    await sender.recordSuppression({
+      workspaceId: ws,
+      email: "pending-send@example.com",
+      reason: "erased_tombstone",
+      source: "customers/redact",
+    });
+
+    const countBeforeSendRetry = emitted.length;
+    const retriedSend = await sender.send(pendingSendReq);
+    expect(retriedSend.status).toBe("sent");
+    expect(emitted).toHaveLength(countBeforeSendRetry + 1);
+    expect(emitted.at(-1)?.event_name).toBe("message_sent");
+    expect(emitted.at(-1)?.identity.user_id).toBeNull();
+    expect(emitted.at(-1)?.consent).toEqual({ scope: "denied" });
+  });
 });
