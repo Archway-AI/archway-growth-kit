@@ -32,3 +32,10 @@ export {
   type TestApi,
   type TransitionCase,
 } from "./transition-tests.ts";
+export {
+  createLoopbackOidcIdp,
+  type LoopbackOidcIdp,
+  type LoopbackOidcIdpOptions,
+  type LoopbackOidcIdpState,
+  type LoopbackSigningKey,
+} from "./loopback-oidc-idp.ts";

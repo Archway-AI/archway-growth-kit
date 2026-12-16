@@ -45,6 +45,22 @@
       "types": "./dist/tokens/index.d.ts",
       "import": "./dist/tokens/index.js"
     },
+    "./custody": {
+      "types": "./dist/custody/index.d.ts",
+      "import": "./dist/custody/index.js"
+    },
+    "./console-oidc": {
+      "types": "./dist/console-oidc/index.d.ts",
+      "import": "./dist/console-oidc/index.js"
+    },
+    "./console-browser": {
+      "types": "./dist/console-browser/index.d.ts",
+      "import": "./dist/console-browser/index.js"
+    },
+    "./token-broker": {
+      "types": "./dist/token-broker/index.d.ts",
+      "import": "./dist/token-broker/index.js"
+    },
     "./machine": {
       "types": "./dist/machine/index.d.ts",
       "import": "./dist/machine/index.js"
