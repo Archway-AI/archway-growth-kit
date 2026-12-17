@@ -262,6 +262,14 @@ export interface SuppressionStore {
    * `erased_tombstone` or `hard_bounce`). Returns `true` if persisted, `false` if skipped.
    */
   putIfMoreSevere(record: SuppressionRecord): Promise<boolean>;
+  /**
+   * Optional batched lookup. Returns the records that exist, keyed by hash; hashes with no record are
+   * absent from the map. When omitted, `UnifiedSenderService.sendBatch` falls back to `get` per hash.
+   */
+  getMany?(
+    workspaceId: string,
+    hashes: readonly string[],
+  ): Promise<ReadonlyMap<string, SuppressionRecord>>;
 }
 
 export interface TenantDeliverabilityStore {
@@ -271,6 +279,14 @@ export interface TenantDeliverabilityStore {
     DeliverabilityStats & { readonly status: string; readonly physicalPostalAddress?: string }
   >;
   recordSent(workspaceId: string, eventId?: string, occurredAtMs?: number): Promise<void>;
+  /**
+   * Optional batched form of `recordSent` with the same per-entry dedupe and window semantics as calling
+   * `recordSent` once per entry in order. When omitted, `sendBatch` falls back to `recordSent` per entry.
+   */
+  recordSentMany?(
+    workspaceId: string,
+    entries: readonly { readonly eventId?: string; readonly occurredAtMs?: number }[],
+  ): Promise<void>;
   recordComplaint(
     workspaceId: string,
     eventId?: string,
@@ -297,9 +313,20 @@ export interface MailProviderSendPayload {
   readonly idempotencyKey: string;
 }
 
+export type MailProviderBatchItemResult =
+  | { readonly ok: true; readonly providerMessageId: string }
+  | { readonly ok: false; readonly error: unknown };
+
 export interface MailProviderDispatch {
   readonly provider: "ses_tenant" | "resend" | "capture";
   sendRaw(payload: MailProviderSendPayload): Promise<{ readonly providerMessageId: string }>;
+  /**
+   * Optional batched dispatch. Must return exactly one result per payload, in input order. If it throws or
+   * returns a different number of results, `sendBatch` marks every payload in the call as `unknown`.
+   */
+  sendBatch?(
+    payloads: readonly MailProviderSendPayload[],
+  ): Promise<readonly MailProviderBatchItemResult[]>;
 }
 
 /** Deterministic in-memory provider for local OSS dev & automated tests. */
@@ -327,6 +354,13 @@ export class CaptureMailProvider implements MailProviderDispatch {
       providerMessageId,
     });
     return { providerMessageId };
+  }
+
+  async sendBatch(
+    payloads: readonly MailProviderSendPayload[],
+  ): Promise<readonly MailProviderBatchItemResult[]> {
+    const sent = await Promise.all(payloads.map((payload) => this.sendRaw(payload)));
+    return sent.map(({ providerMessageId }) => ({ ok: true, providerMessageId }));
   }
 }
 
@@ -368,6 +402,18 @@ export class InMemorySuppressionStore implements SuppressionStore {
     }
     this.rows.set(key, record);
     return true;
+  }
+  /** Reads through `get`, so a subclass that overrides `get` keeps its data authoritative here too. */
+  async getMany(
+    workspaceId: string,
+    hashes: readonly string[],
+  ): Promise<ReadonlyMap<string, SuppressionRecord>> {
+    const found = new Map<string, SuppressionRecord>();
+    for (const hash of hashes) {
+      const row = await this.get(workspaceId, hash);
+      if (row) found.set(hash, row);
+    }
+    return found;
   }
 }
 
@@ -574,6 +620,16 @@ export class InMemoryTenantDeliverabilityStore implements TenantDeliverabilitySt
     this.tenants.set(workspaceId, row);
   }
 
+  /** Writes through `recordSent`, so a subclass that overrides `recordSent` stays authoritative. */
+  async recordSentMany(
+    workspaceId: string,
+    entries: readonly { readonly eventId?: string; readonly occurredAtMs?: number }[],
+  ): Promise<void> {
+    for (const entry of entries) {
+      await this.recordSent(workspaceId, entry.eventId, entry.occurredAtMs);
+    }
+  }
+
   async recordComplaint(
     workspaceId: string,
     eventId?: string,
@@ -763,10 +819,97 @@ export interface SendIdempotencyRunContext {
 }
 
 /**
+ * Durable claim request for one fresh batch item, persisted before the provider is called. `tenantKey`
+ * and `fromEmail` let a store join sender-domain readiness that varies within a workspace.
+ * `UnifiedSenderService` always sets both. They are optional only so existing code that builds intents
+ * keeps compiling.
+ */
+export interface SendDispatchIntent {
+  readonly scopedKey: string;
+  readonly stream: MailStream;
+  readonly recipientEmailHmac: string;
+  readonly workspaceId: string;
+  readonly tenantKey?: string;
+  readonly fromEmail?: string;
+  readonly deliveryId: string;
+  readonly provider: MailProviderDispatch["provider"];
+  readonly occurredAtMs: number;
+  readonly countsForDeliverability: boolean;
+  readonly eventTemplate: PendingSentEventTemplate;
+}
+
+/**
+ * Per-key outcome of `markDispatchStartedBatch`. A store may refuse a claim it cannot make atomically
+ * (for example a suppression or erasure written after preflight, a tenant that became unready, or a
+ * concurrent writer that already owns the key). Refused items are never passed to the provider.
+ */
+export type SendDispatchClaim =
+  | { readonly claimed: true }
+  | {
+      readonly claimed: false;
+      readonly blockedReason: "suppressed";
+      readonly suppressReason: SuppressionReason;
+    }
+  | {
+      readonly claimed: false;
+      readonly blockedReason: "paused_deliverability" | "missing_postal_address" | "conflict";
+    };
+
+export interface SendIdempotencyResultEntry {
+  readonly scopedKey: string;
+  readonly result: SendEmailResult;
+  readonly workspaceId: string;
+  readonly countsForDeliverability: boolean;
+  readonly sentRecorded: boolean;
+  readonly eventPublished: boolean;
+  readonly recipientEmailHmac?: string;
+  readonly occurredAtMs?: number;
+  readonly pendingEvent?: CanonicalMessagingEvent;
+}
+
+/** `true` marks that bookkeeping step done on a `completed` record. `false` leaves it unchanged. */
+export interface SendIdempotencyBookkeepingEntry {
+  readonly scopedKey: string;
+  readonly sentRecorded: boolean;
+  readonly eventPublished: boolean;
+}
+
+/**
+ * Batch form of `SendIdempotencyRunContext`. `sendBatch` calls each method at most once per batch. A SQL
+ * store may need more than one statement for a method (for example guard locks before the claim). Each
+ * write MUST be durably committed before its promise resolves:
+ * - `existing`: records for the keys this batch owns (absent key = no record).
+ * - `busy`: keys another active `runOnce` / `runBatch` owns. The batch must not dispatch or write them.
+ * - `markDispatchStartedBatch`: atomic dispatch-intent claim. A key missing from the returned map is
+ *   treated as refused with `blockedReason: "conflict"`. The service sends every claimed key without a
+ *   second guard, so the claim must re-check suppression, erasure, and readiness in a current view.
+ * - `markDispatchUnknownBatch`: moves `dispatching` records to `unknown` (stale claims found at load, and
+ *   failed or lost dispatches).
+ * - `recordResultBatch`: persists accepted sends and finalizable suppressions before any bookkeeping.
+ * - `recordDispatchOutcomesBatch` (optional): both of the previous two writes in one statement. When
+ *   present, the service calls it once instead of the pair.
+ * - `markBookkeepingBatch`: records completed deliverability counting and event publication.
+ */
+export interface SendIdempotencyBatchContext {
+  readonly existing: ReadonlyMap<string, SendIdempotencyRecord>;
+  readonly busy: ReadonlySet<string>;
+  markDispatchStartedBatch(
+    intents: readonly SendDispatchIntent[],
+  ): Promise<ReadonlyMap<string, SendDispatchClaim>>;
+  markDispatchUnknownBatch(scopedKeys: readonly string[]): Promise<void>;
+  recordResultBatch(entries: readonly SendIdempotencyResultEntry[]): Promise<void>;
+  recordDispatchOutcomesBatch?(params: {
+    readonly unknownKeys: readonly string[];
+    readonly results: readonly SendIdempotencyResultEntry[];
+  }): Promise<void>;
+  markBookkeepingBatch(entries: readonly SendIdempotencyBookkeepingEntry[]): Promise<void>;
+}
+
+/**
  * Durable single-flight send idempotency store.
  * Implementations exposing operator reconciliation for `"unknown"` / stale `"dispatching"` records
- * MUST reject reconciliation while an active `runOnce` operation owns the same `scopedKey`, and
- * when confirming `"mark_sent"`, MUST preserve or reconstruct the `message_sent` `pendingEvent`
+ * MUST reject reconciliation while an active `runOnce` or `runBatch` operation owns the same `scopedKey`,
+ * and when confirming `"mark_sent"`, MUST preserve or reconstruct the `message_sent` `pendingEvent`
  * with `eventPublished: false` and preserve `countsForDeliverability` so the event sink receives
  * the confirmed delivery on retry without mis-scoping deliverability counters.
  */
@@ -775,11 +918,57 @@ export interface SendIdempotencyStore {
     scopedKey: string,
     run: (ctx: SendIdempotencyRunContext) => Promise<SendEmailResult>,
   ): Promise<SendEmailResult>;
+  /**
+   * Optional batch single-flight. Takes ownership of every distinct key in `scopedKeys` that no other
+   * operation owns, reports the rest in `ctx.busy`, and releases ownership when `run` settles.
+   * A `runOnce` on a key a batch owns waits for the batch to settle, then runs against the stored record.
+   *
+   * Contract for a SQL store:
+   * - `runOnce`, `runBatch`, and operator reconciliation share one ownership protocol that covers keys
+   *   with and without a stored record, for example durable lease rows or sorted session advisory locks on
+   *   a pinned connection. Ownership is released on every exit path.
+   * - Never hold one SQL transaction open across provider I/O. Each context write commits before it
+   *   resolves, so `markDispatchStartedBatch` has committed every `dispatching` intent before any send.
+   * - The guarded claim takes locks in the same order as suppression, erasure, and readiness writers, and
+   *   reads those guard tables in a snapshot taken after the locks are held. A `READ COMMITTED` anti-join
+   *   in the same statement reads a snapshot from before the lock wait and can miss a committed erasure.
+   * - If `runBatch` rejects after `run` resolved (an ownership-release failure), `sendBatch` still returns
+   *   the outcomes `run` produced, because every item's state was already committed. Report the release
+   *   failure from the store. If `runBatch` rejects before `run` resolved, `sendBatch` rejects.
+   */
+  runBatch?<T>(
+    scopedKeys: readonly string[],
+    run: (ctx: SendIdempotencyBatchContext) => Promise<T>,
+  ): Promise<T>;
+}
+
+function toUnknownRecord(current: SendIdempotencyRecord): SendIdempotencyRecord {
+  const recipientEmailHmac =
+    current.recipientEmailHmac ?? current.eventTemplate?.recipientEmailHmac;
+  return {
+    state: "unknown",
+    workspaceId: current.workspaceId,
+    deliveryId: current.deliveryId,
+    provider: current.provider,
+    occurredAtMs: current.occurredAtMs,
+    countsForDeliverability: current.countsForDeliverability,
+    ...(recipientEmailHmac !== undefined ? { recipientEmailHmac } : {}),
+    result: {
+      ok: false,
+      deliveryId: current.deliveryId,
+      provider: current.provider,
+      status: "unknown",
+    },
+    sentRecorded: true,
+    eventPublished: true,
+    ...(current.eventTemplate !== undefined ? { eventTemplate: current.eventTemplate } : {}),
+  };
 }
 
 export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
   private readonly records = new Map<string, SendIdempotencyRecord>();
   private readonly inFlight = new Map<string, Promise<SendEmailResult>>();
+  private readonly batchOwned = new Map<string, Promise<void>>();
 
   reconcileUnknown(
     scopedKey: string,
@@ -787,7 +976,7 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
       | { readonly action: "allow_retry" }
       | { readonly action: "mark_sent"; readonly providerMessageId: string },
   ): boolean {
-    if (this.inFlight.has(scopedKey)) {
+    if (this.inFlight.has(scopedKey) || this.batchOwned.has(scopedKey)) {
       throw new ActiveDispatchInFlightError(scopedKey);
     }
     const current = this.records.get(scopedKey);
@@ -830,6 +1019,97 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
     return true;
   }
 
+  private markDispatchStartedFor(
+    scopedKey: string,
+    params: Parameters<SendIdempotencyRunContext["markDispatchStarted"]>[0],
+  ): void {
+    const { workspaceId, deliveryId, provider, occurredAtMs, countsForDeliverability } = params;
+    const { eventTemplate } = params;
+    this.records.set(scopedKey, {
+      state: "dispatching",
+      workspaceId,
+      deliveryId,
+      provider,
+      occurredAtMs,
+      countsForDeliverability,
+      ...(eventTemplate.recipientEmailHmac !== undefined
+        ? { recipientEmailHmac: eventTemplate.recipientEmailHmac }
+        : {}),
+      result: {
+        ok: false,
+        deliveryId,
+        provider,
+        status: "unknown",
+      },
+      sentRecorded: true,
+      eventPublished: true,
+      eventTemplate,
+    });
+  }
+
+  private markDispatchUnknownFor(scopedKey: string): void {
+    const current = this.records.get(scopedKey);
+    if (current && current.state === "dispatching") {
+      this.records.set(scopedKey, toUnknownRecord(current));
+    }
+  }
+
+  private recordResultFor(
+    scopedKey: string,
+    result: SendEmailResult,
+    options?: Parameters<SendIdempotencyRunContext["recordResult"]>[1],
+  ): void {
+    const existing = this.records.get(scopedKey);
+    const workspaceId = options?.workspaceId ?? existing?.workspaceId ?? "";
+    const occurredAtMs = options?.occurredAtMs ?? existing?.occurredAtMs ?? Date.now();
+    const countsForDeliverability =
+      options?.countsForDeliverability ?? existing?.countsForDeliverability ?? false;
+    const recipientEmailHmac =
+      options?.recipientEmailHmac ??
+      existing?.recipientEmailHmac ??
+      existing?.eventTemplate?.recipientEmailHmac;
+    this.records.set(scopedKey, {
+      state: "completed",
+      workspaceId,
+      deliveryId: result.deliveryId,
+      provider: result.provider,
+      occurredAtMs,
+      countsForDeliverability,
+      ...(recipientEmailHmac !== undefined ? { recipientEmailHmac } : {}),
+      result,
+      sentRecorded: options?.sentRecorded ?? true,
+      eventPublished: options?.eventPublished ?? true,
+      ...(options?.pendingEvent !== undefined ? { pendingEvent: options.pendingEvent } : {}),
+    });
+  }
+
+  private markSentRecordedFor(scopedKey: string): void {
+    const current = this.records.get(scopedKey);
+    if (current && current.state === "completed") {
+      this.records.set(scopedKey, { ...current, sentRecorded: true });
+    }
+  }
+
+  private markEventPublishedFor(scopedKey: string): void {
+    const current = this.records.get(scopedKey);
+    if (current && current.state === "completed") {
+      this.records.set(scopedKey, {
+        state: current.state,
+        workspaceId: current.workspaceId,
+        deliveryId: current.deliveryId,
+        provider: current.provider,
+        occurredAtMs: current.occurredAtMs,
+        countsForDeliverability: current.countsForDeliverability,
+        ...(current.recipientEmailHmac !== undefined
+          ? { recipientEmailHmac: current.recipientEmailHmac }
+          : {}),
+        result: current.result,
+        sentRecorded: current.sentRecorded,
+        eventPublished: true,
+      });
+    }
+  }
+
   runOnce(
     scopedKey: string,
     run: (ctx: SendIdempotencyRunContext) => Promise<SendEmailResult>,
@@ -847,27 +1127,11 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
     const active = this.inFlight.get(scopedKey);
     if (active) return active;
 
+    const batch = this.batchOwned.get(scopedKey);
+    if (batch) return batch.then(() => this.runOnce(scopedKey, run));
+
     if (cached && cached.state === "dispatching") {
-      const recipientEmailHmac =
-        cached.recipientEmailHmac ?? cached.eventTemplate?.recipientEmailHmac;
-      const unknownRecord: SendIdempotencyRecord = {
-        state: "unknown",
-        workspaceId: cached.workspaceId,
-        deliveryId: cached.deliveryId,
-        provider: cached.provider,
-        occurredAtMs: cached.occurredAtMs,
-        countsForDeliverability: cached.countsForDeliverability,
-        ...(recipientEmailHmac !== undefined ? { recipientEmailHmac } : {}),
-        result: {
-          ok: false,
-          deliveryId: cached.deliveryId,
-          provider: cached.provider,
-          status: "unknown",
-        },
-        sentRecorded: true,
-        eventPublished: true,
-        ...(cached.eventTemplate !== undefined ? { eventTemplate: cached.eventTemplate } : {}),
-      };
+      const unknownRecord = toUnknownRecord(cached);
       this.records.set(scopedKey, unknownRecord);
       return Promise.resolve(unknownRecord.result);
     }
@@ -876,113 +1140,11 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
       .then(() =>
         run({
           existing: cached ?? null,
-          markDispatchStarted: ({
-            workspaceId,
-            deliveryId,
-            provider,
-            occurredAtMs,
-            countsForDeliverability,
-            eventTemplate,
-          }) => {
-            this.records.set(scopedKey, {
-              state: "dispatching",
-              workspaceId,
-              deliveryId,
-              provider,
-              occurredAtMs,
-              countsForDeliverability,
-              ...(eventTemplate.recipientEmailHmac !== undefined
-                ? { recipientEmailHmac: eventTemplate.recipientEmailHmac }
-                : {}),
-              result: {
-                ok: false,
-                deliveryId,
-                provider,
-                status: "unknown",
-              },
-              sentRecorded: true,
-              eventPublished: true,
-              eventTemplate,
-            });
-          },
-          markDispatchUnknown: () => {
-            const current = this.records.get(scopedKey);
-            if (current && current.state === "dispatching") {
-              const recipientEmailHmac =
-                current.recipientEmailHmac ?? current.eventTemplate?.recipientEmailHmac;
-              this.records.set(scopedKey, {
-                state: "unknown",
-                workspaceId: current.workspaceId,
-                deliveryId: current.deliveryId,
-                provider: current.provider,
-                occurredAtMs: current.occurredAtMs,
-                countsForDeliverability: current.countsForDeliverability,
-                ...(recipientEmailHmac !== undefined ? { recipientEmailHmac } : {}),
-                result: {
-                  ok: false,
-                  deliveryId: current.deliveryId,
-                  provider: current.provider,
-                  status: "unknown",
-                },
-                sentRecorded: true,
-                eventPublished: true,
-                ...(current.eventTemplate !== undefined
-                  ? { eventTemplate: current.eventTemplate }
-                  : {}),
-              });
-            }
-          },
-          recordResult: (result, options) => {
-            const existing = this.records.get(scopedKey);
-            const workspaceId = options?.workspaceId ?? existing?.workspaceId ?? "";
-            const occurredAtMs = options?.occurredAtMs ?? existing?.occurredAtMs ?? Date.now();
-            const countsForDeliverability =
-              options?.countsForDeliverability ?? existing?.countsForDeliverability ?? false;
-            const recipientEmailHmac =
-              options?.recipientEmailHmac ??
-              existing?.recipientEmailHmac ??
-              existing?.eventTemplate?.recipientEmailHmac;
-            this.records.set(scopedKey, {
-              state: "completed",
-              workspaceId,
-              deliveryId: result.deliveryId,
-              provider: result.provider,
-              occurredAtMs,
-              countsForDeliverability,
-              ...(recipientEmailHmac !== undefined ? { recipientEmailHmac } : {}),
-              result,
-              sentRecorded: options?.sentRecorded ?? true,
-              eventPublished: options?.eventPublished ?? true,
-              ...(options?.pendingEvent !== undefined
-                ? { pendingEvent: options.pendingEvent }
-                : {}),
-            });
-          },
-          markSentRecorded: () => {
-            const current = this.records.get(scopedKey);
-            if (current && current.state === "completed") {
-              this.records.set(scopedKey, { ...current, sentRecorded: true });
-            }
-          },
-          markEventPublished: () => {
-            const current = this.records.get(scopedKey);
-            if (current && current.state === "completed") {
-              this.records.set(scopedKey, {
-                state: current.state,
-                workspaceId: current.workspaceId,
-                deliveryId: current.deliveryId,
-                provider: current.provider,
-                occurredAtMs: current.occurredAtMs,
-                countsForDeliverability: current.countsForDeliverability,
-                ...(current.recipientEmailHmac !== undefined
-                  ? { recipientEmailHmac: current.recipientEmailHmac }
-                  : {}),
-                result: current.result,
-                sentRecorded: current.sentRecorded,
-                eventPublished: true,
-              });
-            }
-          },
+          markDispatchStarted: (params) => this.markDispatchStartedFor(scopedKey, params),
+          markDispatchUnknown: () => this.markDispatchUnknownFor(scopedKey),
+          recordResult: (result, options) => this.recordResultFor(scopedKey, result, options),
+          markSentRecorded: () => this.markSentRecordedFor(scopedKey),
+          markEventPublished: () => this.markEventPublishedFor(scopedKey),
         }),
       )
       .finally(() => {
@@ -990,6 +1152,75 @@ export class InMemorySendIdempotencyStore implements SendIdempotencyStore {
       });
     this.inFlight.set(scopedKey, op);
     return op;
+  }
+
+  runBatch<T>(
+    scopedKeys: readonly string[],
+    run: (ctx: SendIdempotencyBatchContext) => Promise<T>,
+  ): Promise<T> {
+    const owned = new Set<string>();
+    const busy = new Set<string>();
+    for (const key of scopedKeys) {
+      if (this.inFlight.has(key) || this.batchOwned.has(key)) busy.add(key);
+      else owned.add(key);
+    }
+    let release!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const existing = new Map<string, SendIdempotencyRecord>();
+    for (const key of owned) {
+      this.batchOwned.set(key, settled);
+      const record = this.records.get(key);
+      if (record) existing.set(key, record);
+    }
+    const assertOwned = (key: string): void => {
+      if (!owned.has(key)) {
+        throw new Error(`runBatch context does not own idempotency key "${key}".`);
+      }
+    };
+
+    return Promise.resolve()
+      .then(() =>
+        run({
+          existing,
+          busy,
+          markDispatchStartedBatch: async (intents) => {
+            intents.forEach((intent) => assertOwned(intent.scopedKey));
+            const claims = new Map<string, SendDispatchClaim>();
+            for (const intent of intents) {
+              if (this.records.has(intent.scopedKey)) {
+                claims.set(intent.scopedKey, { claimed: false, blockedReason: "conflict" });
+                continue;
+              }
+              this.markDispatchStartedFor(intent.scopedKey, intent);
+              claims.set(intent.scopedKey, { claimed: true });
+            }
+            return claims;
+          },
+          markDispatchUnknownBatch: async (keys) => {
+            keys.forEach(assertOwned);
+            keys.forEach((key) => this.markDispatchUnknownFor(key));
+          },
+          recordResultBatch: async (entries) => {
+            entries.forEach((entry) => assertOwned(entry.scopedKey));
+            for (const { scopedKey, result, ...options } of entries) {
+              this.recordResultFor(scopedKey, result, options);
+            }
+          },
+          markBookkeepingBatch: async (entries) => {
+            entries.forEach((entry) => assertOwned(entry.scopedKey));
+            for (const entry of entries) {
+              if (entry.sentRecorded) this.markSentRecordedFor(entry.scopedKey);
+              if (entry.eventPublished) this.markEventPublishedFor(entry.scopedKey);
+            }
+          },
+        }),
+      )
+      .finally(() => {
+        for (const key of owned) this.batchOwned.delete(key);
+        release();
+      });
   }
 }
 
@@ -1059,6 +1290,23 @@ export class InMemoryFeedbackDedupeStore implements FeedbackDedupeStore {
   }
 }
 
+export interface SendBatchOptions {
+  /**
+   * Maximum concurrent `sendRaw` (or `send`, without `runBatch`) calls for the whole `sendBatch` call,
+   * shared across the marketing and transactional providers. Default: 24.
+   */
+  readonly providerConcurrency?: number;
+}
+
+/**
+ * One outcome per `sendBatch` request, in input order. `ok: false` carries the error that `send` would
+ * have thrown for that item (provider transport or bookkeeping failure). Its idempotency state is still
+ * persisted, so a retry with the same key never re-sends.
+ */
+export type SendBatchItemOutcome =
+  | { readonly ok: true; readonly result: SendEmailResult }
+  | { readonly ok: false; readonly error: unknown };
+
 export interface SenderPort {
   checkMailability(params: {
     readonly workspaceId: string;
@@ -1078,6 +1326,14 @@ export interface SenderPort {
       }
   >;
   send(req: SendEmailRequest): Promise<SendEmailResult>;
+  /**
+   * Optional so existing `SenderPort` implementations keep compiling. `UnifiedSenderService` always
+   * implements it.
+   */
+  sendBatch?(
+    requests: readonly SendEmailRequest[],
+    options?: SendBatchOptions,
+  ): Promise<readonly SendBatchItemOutcome[]>;
   recordSuppression(params: RecordSuppressionParams): Promise<CanonicalMessagingEvent>;
   handleFeedback(params: MailFeedbackParams): Promise<FeedbackResult>;
   handleSesFeedback(params: SesFeedbackParams): Promise<FeedbackResult>;
@@ -1161,6 +1417,318 @@ function normalizeHttpsUnsubscribeBaseUrl(raw: string | undefined): string | nul
   return `${parsed.origin}${cleanPath}`;
 }
 
+type MailabilityParams = Parameters<SenderPort["checkMailability"]>[0];
+type MailabilityVerdict = Awaited<ReturnType<SenderPort["checkMailability"]>>;
+type UnmailableReason = Extract<MailabilityVerdict, { readonly mailable: false }>["reason"];
+type TenantStats = Awaited<ReturnType<TenantDeliverabilityStore["getStats"]>>;
+type SuppressionLookup = PromiseSettledResult<SuppressionRecord | null>;
+
+function mailabilityParamsFor(req: SendEmailRequest): MailabilityParams {
+  return {
+    workspaceId: req.workspaceId,
+    email: req.toEmail,
+    stream: req.stream,
+    ...(req.hasMarketingConsent !== undefined
+      ? { hasMarketingConsent: req.hasMarketingConsent }
+      : {}),
+    ...(req.consentScope !== undefined ? { consentScope: req.consentScope } : {}),
+  };
+}
+
+/** Mailability rules after the suppression lookup. Reads tenant stats only when a rule needs them. */
+async function evaluateMailability(
+  suppressed: SuppressionRecord | null,
+  params: MailabilityParams,
+  loadTenant: () => Promise<TenantStats>,
+): Promise<MailabilityVerdict> {
+  if (suppressed) {
+    if (
+      suppressed.reason === "erased_tombstone" ||
+      suppressed.reason === "hard_bounce" ||
+      suppressed.reason === "invalid_email" ||
+      isMarketingLike(params.stream)
+    ) {
+      return { mailable: false, reason: suppressed.reason };
+    }
+  }
+
+  if (isMarketingLike(params.stream)) {
+    if (
+      params.hasMarketingConsent !== true ||
+      (params.consentScope !== undefined && params.consentScope !== "marketing")
+    ) {
+      return { mailable: false, reason: "missing_consent" };
+    }
+    const tenant = await loadTenant();
+    if (!tenant.physicalPostalAddress || tenant.physicalPostalAddress.trim().length === 0) {
+      return { mailable: false, reason: "missing_postal_address" };
+    }
+    if (
+      tenant.status === "paused_complaint_rate" ||
+      tenant.status === "paused_bounce_rate" ||
+      tenant.status === "suspended_manual"
+    ) {
+      return { mailable: false, reason: "paused_deliverability" };
+    }
+  }
+
+  return { mailable: true };
+}
+
+/**
+ * Maps an unmailable reason to its send result and whether it may be finalized in the idempotency store.
+ * Temporary deliverability pauses and fixable tenant configuration (missing postal address) must NOT be
+ * finalized so queued logical sends can be retried under their original key once resolved.
+ */
+function unmailableResult(
+  reason: UnmailableReason,
+  deliveryId: string,
+  provider: MailProviderDispatch["provider"],
+): { readonly result: SendEmailResult; readonly finalize: boolean } {
+  if (reason === "paused_deliverability") {
+    return { finalize: false, result: { ok: false, deliveryId, provider, status: reason } };
+  }
+  return {
+    finalize: reason !== "missing_postal_address",
+    result: { ok: false, deliveryId, provider, status: "suppressed", suppressReason: reason },
+  };
+}
+
+function unknownResultFor(record: SendIdempotencyRecord): SendEmailResult {
+  return { ok: false, deliveryId: record.deliveryId, provider: record.provider, status: "unknown" };
+}
+
+interface DispatchPlan {
+  readonly kind: "dispatch";
+  readonly req: SendEmailRequest;
+  readonly provider: MailProviderDispatch;
+  readonly intent: SendDispatchIntent;
+  readonly headers: Record<string, string>;
+}
+
+/**
+ * Reads the request's payload fields. Callers run it after the dispatch claim and inside their provider
+ * error boundary, so a throwing field becomes an `unknown` dispatch, as in `send` before batching.
+ */
+function providerPayload(plan: DispatchPlan): MailProviderSendPayload {
+  const { req, headers, intent } = plan;
+  return {
+    workspaceId: req.workspaceId,
+    tenantKey: req.tenantKey,
+    toEmail: req.toEmail,
+    fromName: req.fromName,
+    fromEmail: req.fromEmail,
+    ...(req.replyTo ? { replyTo: req.replyTo } : {}),
+    subject: req.subject,
+    html: req.html,
+    text: req.text,
+    headers,
+    idempotencyKey: intent.scopedKey,
+  };
+}
+
+const SNAPSHOT_FIELDS = [
+  "idempotencyKey",
+  "workspaceId",
+  "tenantKey",
+  "stream",
+  "recipientProfileId",
+  "toEmail",
+  "fromName",
+  "fromEmail",
+  "replyTo",
+  "subject",
+  "html",
+  "text",
+  "headers",
+  "unsubscribeToken",
+  "unsubscribeBaseUrl",
+  "preferenceUrl",
+  "baseReceiptRef",
+  "hasMarketingConsent",
+  "consentScope",
+  "metadata",
+] as const satisfies readonly (keyof SendEmailRequest)[];
+
+const METADATA_FIELDS = [
+  "sourceApp",
+  "campaignId",
+  "journeyRunId",
+  "templateVersionId",
+] as const satisfies readonly (keyof SendEmailRequest["metadata"])[];
+
+/** Copies own enumerable keys, then each declared key present, including inherited getters. */
+function copyMetadata(value: object): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...value };
+  for (const key of METADATA_FIELDS) {
+    if (key in value) copy[key] = (value as Record<string, unknown>)[key];
+  }
+  return copy;
+}
+
+/**
+ * Reads each declared field of a caller's request exactly once into a frozen copy, with `headers` and
+ * `metadata` shallow-copied and frozen. `metadata` also keeps declared keys inherited through a
+ * prototype getter. `sendBatch` uses only the copy for preflight, the claim, the provider payload,
+ * and the event, so mutating the caller's object mid-batch cannot change any of them. A field whose
+ * read threw rethrows that same error wherever the batch reads it, so the failure surfaces at the same
+ * step as before.
+ */
+function snapshotRequest(req: SendEmailRequest): SendEmailRequest {
+  const copy: Record<string, unknown> = {};
+  for (const field of SNAPSHOT_FIELDS) {
+    try {
+      const value: unknown = req[field];
+      copy[field] =
+        value === null || typeof value !== "object"
+          ? value
+          : field === "metadata"
+            ? Object.freeze(copyMetadata(value))
+            : field === "headers"
+              ? Object.freeze({ ...value })
+              : value;
+    } catch (error) {
+      Object.defineProperty(copy, field, {
+        enumerable: true,
+        get: () => {
+          throw error;
+        },
+      });
+    }
+  }
+  return Object.freeze(copy) as unknown as SendEmailRequest;
+}
+
+/** True when `ms` is a finite timestamp that `Date` can represent, so `toISOString` cannot throw. */
+function isValidTimestamp(ms: number): boolean {
+  return Number.isFinite(ms) && !Number.isNaN(new Date(ms).getTime());
+}
+
+type FreshSendPlan =
+  | {
+      readonly kind: "settled";
+      readonly result: SendEmailResult;
+      readonly finalize: boolean;
+    }
+  | DispatchPlan;
+
+interface FreshBatchItem {
+  readonly key: string;
+  readonly req: SendEmailRequest;
+  readonly hash: string;
+}
+
+/** Pending deliverability counting and event publication for one accepted or replayed item. */
+interface BatchBookkeeping {
+  readonly scopedKey: string;
+  readonly result: SendEmailResult;
+  readonly sentRecord?: {
+    readonly workspaceId: string;
+    readonly eventId: string;
+    readonly occurredAtMs: number;
+  };
+  /** Present when publication is pending. `event` is absent when there is nothing to publish. */
+  readonly publish?: {
+    readonly workspaceId: string;
+    readonly recipientHash: string;
+    readonly event?: CanonicalMessagingEvent;
+  };
+}
+
+const DEFAULT_BATCH_PROVIDER_CONCURRENCY = 24;
+const CONFLICT_CLAIM: SendDispatchClaim = { claimed: false, blockedReason: "conflict" };
+
+type Limiter = <R>(task: () => Promise<R>) => Promise<R>;
+
+/** Runs tasks with at most `limit` in flight across every caller that shares the limiter, in FIFO order. */
+function createLimiter(limit: number): Limiter {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async (task) => {
+    if (active >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
+    else active++;
+    try {
+      return await task();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
+
+/**
+ * Dispatches one provider sub-batch and never rejects. A thrown or wrong-length `sendBatch` marks every
+ * payload failed (fail-closed). Without `sendBatch`, each payload goes through `sendRaw` under the call's
+ * shared limiter and a failure affects only its own item.
+ */
+async function dispatchToProvider(
+  provider: MailProviderDispatch,
+  payloads: readonly MailProviderSendPayload[],
+  limit: Limiter,
+): Promise<readonly MailProviderBatchItemResult[]> {
+  if (provider.sendBatch) {
+    let results: readonly MailProviderBatchItemResult[];
+    try {
+      results = await provider.sendBatch(payloads);
+    } catch (error) {
+      return payloads.map(() => ({ ok: false, error }));
+    }
+    if (!Array.isArray(results) || results.length !== payloads.length) {
+      const error = new Error(
+        `Mail provider "${provider.provider}" sendBatch returned ${Array.isArray(results) ? results.length : "a non-array"} results for ${payloads.length} payloads.`,
+      );
+      return payloads.map(() => ({ ok: false, error }));
+    }
+    // The provider accepted these payloads, so one unreadable result must fail only its own item.
+    // Read slot i inside its own `try`, so a throwing index getter fails only item i.
+    return payloads.map((_, i): MailProviderBatchItemResult => {
+      try {
+        const result = results[i];
+        if (result?.ok === false) return { ok: false, error: result.error };
+        const providerMessageId: unknown =
+          result?.ok === true ? result.providerMessageId : undefined;
+        if (typeof providerMessageId === "string") return { ok: true, providerMessageId };
+        return {
+          ok: false,
+          error: new Error(`Mail provider "${provider.provider}" returned a malformed result.`),
+        };
+      } catch (error) {
+        return { ok: false, error };
+      }
+    });
+  }
+  return Promise.all(
+    payloads.map((payload) =>
+      limit(async (): Promise<MailProviderBatchItemResult> => {
+        try {
+          const { providerMessageId } = await provider.sendRaw(payload);
+          return { ok: true, providerMessageId };
+        } catch (error) {
+          return { ok: false, error };
+        }
+      }),
+    ),
+  );
+}
+
+/**
+ * True when `sendBatch` may use `store.runBatch`. A subclass of `InMemorySendIdempotencyStore` that
+ * overrides `runOnce` but inherits `runBatch` would get batch ownership that ignores its own `runOnce`
+ * single-flight, so it takes the `send` path instead.
+ */
+function hasCompatibleRunBatch(
+  store: SendIdempotencyStore,
+): store is SendIdempotencyStore & Required<Pick<SendIdempotencyStore, "runBatch">> {
+  if (typeof store.runBatch !== "function") return false;
+  const base = InMemorySendIdempotencyStore.prototype;
+  return !(
+    store instanceof InMemorySendIdempotencyStore &&
+    store.runBatch === base.runBatch &&
+    store.runOnce !== base.runOnce
+  );
+}
+
 export class UnifiedSenderService implements SenderPort {
   private readonly hmacSecret: string;
   private readonly suppressions: SuppressionStore;
@@ -1172,6 +1740,9 @@ export class UnifiedSenderService implements SenderPort {
   private readonly feedbackDedupeStore: FeedbackDedupeStore;
   private readonly now: () => number;
   private readonly onEvent?: (event: CanonicalMessagingEvent) => void | Promise<void>;
+  private readonly onEventBatch?: (
+    events: readonly CanonicalMessagingEvent[],
+  ) => void | Promise<void>;
 
   constructor(options: {
     readonly hmacSecret: string;
@@ -1184,6 +1755,14 @@ export class UnifiedSenderService implements SenderPort {
     readonly feedbackDedupeStore?: FeedbackDedupeStore;
     readonly now?: () => number;
     readonly onEvent?: (event: CanonicalMessagingEvent) => void | Promise<void>;
+    /**
+     * Optional batch event sink. With a compatible `idempotencyStore.runBatch`, `sendBatch` calls it
+     * once per workspace in the batch, with that workspace's events, after that workspace's post-send
+     * suppression read. On the `runOnce`-only fallback, each item runs through `send`, so each event
+     * goes out alone. Without it, `sendBatch` calls `onEvent` per event. When `onEvent` is omitted, single-event paths call `onEventBatch` with
+     * one event.
+     */
+    readonly onEventBatch?: (events: readonly CanonicalMessagingEvent[]) => void | Promise<void>;
   }) {
     if (!options.hmacSecret || options.hmacSecret.length === 0) {
       throw new Error("UnifiedSenderService requires a non-empty hmacSecret");
@@ -1215,7 +1794,13 @@ export class UnifiedSenderService implements SenderPort {
     this.idempotencyStore = options.idempotencyStore ?? new InMemorySendIdempotencyStore();
     this.feedbackDedupeStore = options.feedbackDedupeStore ?? new InMemoryFeedbackDedupeStore();
     this.now = options.now ?? (() => Date.now());
-    if (options.onEvent) this.onEvent = options.onEvent;
+    if (options.onEvent) {
+      this.onEvent = options.onEvent;
+    } else if (options.onEventBatch) {
+      const onEventBatch = options.onEventBatch;
+      this.onEvent = (event) => onEventBatch([event]);
+    }
+    if (options.onEventBatch) this.onEventBatch = options.onEventBatch;
   }
 
   private workspaceKey(workspaceId: string): string {
@@ -1243,57 +1828,141 @@ export class UnifiedSenderService implements SenderPort {
       : ev;
   }
 
-  async checkMailability(params: {
-    readonly workspaceId: string;
-    readonly email: string;
-    readonly stream: MailStream;
-    readonly hasMarketingConsent?: boolean;
-    readonly consentScope?: CanonicalConsentScope;
-  }): Promise<
-    | { readonly mailable: true }
-    | {
-        readonly mailable: false;
-        readonly reason:
-          | SuppressionReason
-          | "missing_consent"
-          | "paused_deliverability"
-          | "missing_postal_address";
-      }
-  > {
+  async checkMailability(params: MailabilityParams): Promise<MailabilityVerdict> {
     const hash = this.recipientEmailHmac(params.workspaceId, params.email);
     const suppressed = await this.suppressions.get(params.workspaceId, hash);
-    if (suppressed) {
-      if (
-        suppressed.reason === "erased_tombstone" ||
-        suppressed.reason === "hard_bounce" ||
-        suppressed.reason === "invalid_email" ||
-        isMarketingLike(params.stream)
-      ) {
-        return { mailable: false, reason: suppressed.reason };
-      }
+    return evaluateMailability(suppressed, params, () =>
+      this.deliverability.getStats(params.workspaceId),
+    );
+  }
+
+  /**
+   * Runs every preflight rule for a request that has no idempotency record yet: suppression, consent,
+   * postal address, deliverability pause, RFC 8058 token and URL checks. Shared by `send` and `sendBatch`.
+   * `recipientHash` runs only on the eligible path, so a refused send reads no more request fields.
+   * Throws a `RangeError` before any claim when the clock returns a timestamp `Date` cannot represent.
+   */
+  private planFreshSend(
+    req: SendEmailRequest,
+    scopedKey: string,
+    recipientHash: () => string,
+    check: MailabilityVerdict,
+  ): FreshSendPlan {
+    const deliveryId = `del_${randomUUID()}`;
+    const marketingStream = isMarketingLike(req.stream);
+    const provider = marketingStream ? this.marketingProvider : this.transactionalProvider;
+
+    if (!check.mailable) {
+      return { kind: "settled", ...unmailableResult(check.reason, deliveryId, provider.provider) };
     }
 
-    if (isMarketingLike(params.stream)) {
-      if (
-        params.hasMarketingConsent !== true ||
-        (params.consentScope !== undefined && params.consentScope !== "marketing")
-      ) {
-        return { mailable: false, reason: "missing_consent" };
-      }
-      const tenant = await this.deliverability.getStats(params.workspaceId);
-      if (!tenant.physicalPostalAddress || tenant.physicalPostalAddress.trim().length === 0) {
-        return { mailable: false, reason: "missing_postal_address" };
-      }
-      if (
-        tenant.status === "paused_complaint_rate" ||
-        tenant.status === "paused_bounce_rate" ||
-        tenant.status === "suspended_manual"
-      ) {
-        return { mailable: false, reason: "paused_deliverability" };
+    const headers: Record<string, string> = {};
+    if (req.headers) {
+      for (const [key, value] of Object.entries(req.headers)) {
+        const lower = key.toLowerCase();
+        if (
+          marketingStream &&
+          (lower === "list-unsubscribe" || lower === "list-unsubscribe-post")
+        ) {
+          continue;
+        }
+        headers[key] = value;
       }
     }
+    if (marketingStream) {
+      const rejected = (
+        suppressReason: NonNullable<SendEmailResult["suppressReason"]>,
+      ): FreshSendPlan => ({
+        kind: "settled",
+        finalize: false,
+        result: {
+          ok: false,
+          deliveryId,
+          provider: provider.provider,
+          status: "rejected",
+          suppressReason,
+        },
+      });
+      if (!req.unsubscribeToken) {
+        return rejected("missing_unsubscribe_token");
+      }
+      const wsKey = this.workspaceKey(req.workspaceId);
+      const expectedRecipientHash = emailHmac(wsKey, req.toEmail);
+      const verified = verifyUnsubscribeToken(
+        req.unsubscribeToken,
+        wsKey,
+        Math.floor(this.now() / 1000),
+      );
+      const tokenValid =
+        verified.ok &&
+        verified.workspaceId === req.workspaceId &&
+        verified.emailHmac.length === expectedRecipientHash.length &&
+        timingSafeEqual(
+          Buffer.from(verified.emailHmac, "utf8"),
+          Buffer.from(expectedRecipientHash, "utf8"),
+        );
+      if (!tokenValid) {
+        return rejected("invalid_unsubscribe_token");
+      }
+      const unsubBaseUrl = normalizeHttpsUnsubscribeBaseUrl(
+        req.unsubscribeBaseUrl ?? this.defaultUnsubscribeBaseUrl,
+      );
+      if (!unsubBaseUrl) {
+        return rejected("missing_unsubscribe_url");
+      }
+      const unsubUrl = `${unsubBaseUrl}/one-click?token=${encodeURIComponent(req.unsubscribeToken)}`;
+      headers["List-Unsubscribe"] = `<${unsubUrl}>`;
+      headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click";
+    }
 
-    return { mailable: true };
+    const occurredAtMs = this.now();
+    if (!isValidTimestamp(occurredAtMs)) {
+      throw new RangeError(`Sender clock returned an invalid timestamp: ${String(occurredAtMs)}`);
+    }
+    const recipientEmailHmac = recipientHash();
+    // Scope deliverability denominator strictly to the marketing/SES reputation pool:
+    // separate transactional providers (e.g. Resend) must not dilute SES bounce/complaint rates,
+    // while transactional/support mail sharing the same SES provider instance DOES share its pool.
+    const countsForDeliverability = provider === this.marketingProvider;
+    const resolvedConsentScope: CanonicalConsentScope | undefined = marketingStream
+      ? "marketing"
+      : req.consentScope;
+    const eventTemplate: PendingSentEventTemplate = {
+      workspaceId: req.workspaceId,
+      deliveryId,
+      provider: provider.provider,
+      reputationPool: countsForDeliverability ? "marketing" : "transactional",
+      occurredAtMs,
+      recipientEmailHmac,
+      ...(req.recipientProfileId !== undefined
+        ? { recipientProfileId: req.recipientProfileId }
+        : {}),
+      ...(resolvedConsentScope !== undefined ? { consentScope: resolvedConsentScope } : {}),
+      ...(req.metadata.campaignId !== undefined ? { campaignId: req.metadata.campaignId } : {}),
+      ...(req.metadata.journeyRunId !== undefined
+        ? { journeyRunId: req.metadata.journeyRunId }
+        : {}),
+      ...(req.metadata.templateVersionId !== undefined
+        ? { templateVersionId: req.metadata.templateVersionId }
+        : {}),
+    };
+    return {
+      kind: "dispatch",
+      req,
+      provider,
+      intent: {
+        scopedKey,
+        stream: req.stream,
+        recipientEmailHmac,
+        workspaceId: req.workspaceId,
+        deliveryId,
+        provider: provider.provider,
+        occurredAtMs,
+        countsForDeliverability,
+        eventTemplate,
+      },
+      headers,
+    };
   }
 
   send(req: SendEmailRequest): Promise<SendEmailResult> {
@@ -1304,12 +1973,7 @@ export class UnifiedSenderService implements SenderPort {
           if (ctx.existing.state === "dispatching") {
             await ctx.markDispatchUnknown();
           }
-          return {
-            ok: false,
-            deliveryId: ctx.existing.deliveryId,
-            provider: ctx.existing.provider,
-            status: "unknown",
-          };
+          return unknownResultFor(ctx.existing);
         }
         let bookkeepingError: unknown = null;
         if (
@@ -1354,146 +2018,31 @@ export class UnifiedSenderService implements SenderPort {
         return ctx.existing.result;
       }
 
-      const deliveryId = `del_${randomUUID()}`;
-      const marketingStream = isMarketingLike(req.stream);
-      const provider = marketingStream ? this.marketingProvider : this.transactionalProvider;
-
-      const check = await this.checkMailability({
-        workspaceId: req.workspaceId,
-        email: req.toEmail,
-        stream: req.stream,
-        ...(req.hasMarketingConsent !== undefined
-          ? { hasMarketingConsent: req.hasMarketingConsent }
-          : {}),
-        ...(req.consentScope !== undefined ? { consentScope: req.consentScope } : {}),
-      });
-      if (!check.mailable) {
-        // Temporary deliverability pauses must NOT be finalized in the idempotency cache so
-        // queued logical sends can be retried with the same key once the tenant is reactivated.
-        if (check.reason === "paused_deliverability") {
-          return {
-            ok: false,
-            deliveryId,
-            provider: provider.provider,
-            status: "paused_deliverability",
-          };
+      const check = await this.checkMailability(mailabilityParamsFor(req));
+      const plan = this.planFreshSend(
+        req,
+        scopedKey,
+        () => this.recipientEmailHmac(req.workspaceId, req.toEmail),
+        check,
+      );
+      if (plan.kind === "settled") {
+        if (plan.finalize) {
+          await ctx.recordResult(plan.result, {
+            workspaceId: req.workspaceId,
+            countsForDeliverability: false,
+            sentRecorded: true,
+            eventPublished: true,
+          });
         }
-        const result: SendEmailResult = {
-          ok: false,
-          deliveryId,
-          provider: provider.provider,
-          status: "suppressed",
-          suppressReason: check.reason,
-        };
-        // Fixable tenant configuration preflight failures must NOT be finalized in the idempotency
-        // cache so queued logical sends can be retried under their original key once configured.
-        if (check.reason === "missing_postal_address") {
-          return result;
-        }
-        await ctx.recordResult(result, {
-          workspaceId: req.workspaceId,
-          countsForDeliverability: false,
-          sentRecorded: true,
-          eventPublished: true,
-        });
-        return result;
+        return plan.result;
       }
-
-      const headers: Record<string, string> = {};
-      if (req.headers) {
-        for (const [key, value] of Object.entries(req.headers)) {
-          const lower = key.toLowerCase();
-          if (
-            marketingStream &&
-            (lower === "list-unsubscribe" || lower === "list-unsubscribe-post")
-          ) {
-            continue;
-          }
-          headers[key] = value;
-        }
-      }
-      if (marketingStream) {
-        if (!req.unsubscribeToken) {
-          return {
-            ok: false,
-            deliveryId,
-            provider: provider.provider,
-            status: "rejected",
-            suppressReason: "missing_unsubscribe_token",
-          };
-        }
-        const wsKey = this.workspaceKey(req.workspaceId);
-        const expectedRecipientHash = emailHmac(wsKey, req.toEmail);
-        const verified = verifyUnsubscribeToken(
-          req.unsubscribeToken,
-          wsKey,
-          Math.floor(this.now() / 1000),
-        );
-        const tokenValid =
-          verified.ok &&
-          verified.workspaceId === req.workspaceId &&
-          verified.emailHmac.length === expectedRecipientHash.length &&
-          timingSafeEqual(
-            Buffer.from(verified.emailHmac, "utf8"),
-            Buffer.from(expectedRecipientHash, "utf8"),
-          );
-        if (!tokenValid) {
-          return {
-            ok: false,
-            deliveryId,
-            provider: provider.provider,
-            status: "rejected",
-            suppressReason: "invalid_unsubscribe_token",
-          };
-        }
-        const unsubBaseUrl = normalizeHttpsUnsubscribeBaseUrl(
-          req.unsubscribeBaseUrl ?? this.defaultUnsubscribeBaseUrl,
-        );
-        if (!unsubBaseUrl) {
-          return {
-            ok: false,
-            deliveryId,
-            provider: provider.provider,
-            status: "rejected",
-            suppressReason: "missing_unsubscribe_url",
-          };
-        }
-        const unsubUrl = `${unsubBaseUrl}/one-click?token=${encodeURIComponent(req.unsubscribeToken)}`;
-        headers["List-Unsubscribe"] = `<${unsubUrl}>`;
-        headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click";
-      }
+      const { provider, intent } = plan;
+      const { deliveryId, occurredAtMs, countsForDeliverability, eventTemplate } = intent;
+      const recipientHash = intent.recipientEmailHmac;
 
       // Persist a dispatch-started intent BEFORE calling provider.sendRaw so lost provider
       // responses or post-send persistence failures never cause blind duplicate deliveries,
       // retaining original occurrence timestamp, deliverability scope, and canonical event template.
-      const occurredAtMs = this.now();
-      // Scope deliverability denominator strictly to the marketing/SES reputation pool:
-      // separate transactional providers (e.g. Resend) must not dilute SES bounce/complaint rates,
-      // while transactional/support mail sharing the same SES provider instance DOES share its pool.
-      const countsForDeliverability = provider === this.marketingProvider;
-      const recipientHash = this.recipientEmailHmac(req.workspaceId, req.toEmail);
-      const resolvedConsentScope: CanonicalConsentScope | undefined = marketingStream
-        ? "marketing"
-        : req.consentScope;
-      const eventTemplate: PendingSentEventTemplate = {
-        workspaceId: req.workspaceId,
-        deliveryId,
-        provider: provider.provider,
-        reputationPool: countsForDeliverability ? "marketing" : "transactional",
-        occurredAtMs,
-        recipientEmailHmac: recipientHash,
-        ...(req.recipientProfileId !== undefined
-          ? { recipientProfileId: req.recipientProfileId }
-          : {}),
-        ...(resolvedConsentScope !== undefined ? { consentScope: resolvedConsentScope } : {}),
-        ...(req.metadata.campaignId !== undefined ? { campaignId: req.metadata.campaignId } : {}),
-        ...(req.metadata.journeyRunId !== undefined
-          ? { journeyRunId: req.metadata.journeyRunId }
-          : {}),
-        ...(req.metadata.templateVersionId !== undefined
-          ? { templateVersionId: req.metadata.templateVersionId }
-          : {}),
-      };
       await ctx.markDispatchStarted({
         workspaceId: req.workspaceId,
         deliveryId,
@@ -1505,19 +2054,7 @@ export class UnifiedSenderService implements SenderPort {
 
       let sent: { readonly providerMessageId: string };
       try {
-        sent = await provider.sendRaw({
-          workspaceId: req.workspaceId,
-          tenantKey: req.tenantKey,
-          toEmail: req.toEmail,
-          fromName: req.fromName,
-          fromEmail: req.fromEmail,
-          ...(req.replyTo ? { replyTo: req.replyTo } : {}),
-          subject: req.subject,
-          html: req.html,
-          text: req.text,
-          headers,
-          idempotencyKey: scopedKey,
-        });
+        sent = await provider.sendRaw(providerPayload(plan));
       } catch (err) {
         try {
           await ctx.markDispatchUnknown();
@@ -1577,6 +2114,580 @@ export class UnifiedSenderService implements SenderPort {
       }
 
       return result;
+    });
+  }
+
+  /**
+   * Sends many requests with the same per-item guarantees as `send`, returning one outcome per request
+   * in input order. Requests sharing an idempotency key are dispatched at most once and share one outcome.
+   * Errors after any provider dispatch are reported per item and never reject the whole call. The call
+   * rejects only when a store fails before any provider dispatch, and then no item was sent.
+   *
+   * Each request's fields are read once, at the start of the call, into a frozen copy that every later
+   * step uses. Mutating a request object after the call starts changes nothing.
+   *
+   * With a compatible `idempotencyStore.runBatch`, the batch makes one claim call, one result-write call
+   * and one bookkeeping call, plus the optional batch methods on the other stores, the providers, and
+   * `onEventBatch` (once per workspace) when present. Without it, each distinct key runs through `send`
+   * with bounded concurrency. A subclass that overrides `checkMailability` keeps that override on the batch path.
+   *
+   * Events are published per workspace, right after that workspace's post-send suppression read. This
+   * shortens the window in which an erasure can land between the read and the publish, but cannot close
+   * it. A strict erase-before-publish guarantee across processes needs the erasure fence checked
+   * atomically at the durable outbox or event sink.
+   */
+  async sendBatch(
+    requests: readonly SendEmailRequest[],
+    options?: SendBatchOptions,
+  ): Promise<readonly SendBatchItemOutcome[]> {
+    const concurrency = options?.providerConcurrency ?? DEFAULT_BATCH_PROVIDER_CONCURRENCY;
+    if (!Number.isInteger(concurrency) || concurrency < 1) {
+      throw new RangeError("sendBatch providerConcurrency must be a positive integer");
+    }
+    if (requests.length === 0) return [];
+    const limit = createLimiter(concurrency);
+
+    const keys: string[] = [];
+    const firstRequestByKey = new Map<string, SendEmailRequest>();
+    for (const req of requests.map(snapshotRequest)) {
+      const key = scopedIdempotencyKey(req.workspaceId, req.idempotencyKey);
+      keys.push(key);
+      if (!firstRequestByKey.has(key)) firstRequestByKey.set(key, req);
+    }
+
+    let outcomes: ReadonlyMap<string, SendBatchItemOutcome>;
+    const store = this.idempotencyStore;
+    if (hasCompatibleRunBatch(store)) {
+      let produced: ReadonlyMap<string, SendBatchItemOutcome> | undefined;
+      try {
+        outcomes = await store.runBatch([...firstRequestByKey.keys()], async (ctx) => {
+          produced = await this.runSendBatch(firstRequestByKey, ctx, limit);
+          return produced;
+        });
+      } catch (error) {
+        // Ownership cleanup failed after every item's state was committed: keep the outcomes.
+        if (!produced) throw error;
+        outcomes = produced;
+      }
+    } else {
+      const settled = await Promise.all(
+        [...firstRequestByKey].map(([key, req]) =>
+          limit(async (): Promise<readonly [string, SendBatchItemOutcome]> => {
+            try {
+              return [key, { ok: true, result: await this.send(req) }];
+            } catch (error) {
+              return [key, { ok: false, error }];
+            }
+          }),
+        ),
+      );
+      outcomes = new Map(settled);
+    }
+    return keys.map(
+      (key) =>
+        outcomes.get(key) ?? {
+          ok: false,
+          error: new Error(`sendBatch produced no outcome for idempotency key "${key}"`),
+        },
+    );
+  }
+
+  private async runSendBatch(
+    items: ReadonlyMap<string, SendEmailRequest>,
+    ctx: SendIdempotencyBatchContext,
+    limit: Limiter,
+  ): Promise<ReadonlyMap<string, SendBatchItemOutcome>> {
+    const outcomes = new Map<string, SendBatchItemOutcome>();
+    const bookkeeping = new Map<string, BatchBookkeeping>();
+    const staleKeys: string[] = [];
+    const fresh: FreshBatchItem[] = [];
+
+    for (const [key, req] of items) {
+      if (ctx.busy.has(key)) {
+        outcomes.set(key, { ok: false, error: new ActiveDispatchInFlightError(key) });
+        continue;
+      }
+      const existing = ctx.existing.get(key);
+      if (!existing) {
+        fresh.push({ key, req, hash: this.recipientEmailHmac(req.workspaceId, req.toEmail) });
+      } else if (existing.state === "completed") {
+        bookkeeping.set(key, this.replayBookkeeping(key, req, existing));
+      } else {
+        if (existing.state === "dispatching") staleKeys.push(key);
+        outcomes.set(key, { ok: true, result: unknownResultFor(existing) });
+      }
+    }
+
+    const checks = await this.preflightChecks(fresh);
+    const results: SendIdempotencyResultEntry[] = [];
+    const finalizeSettled = (key: string, workspaceId: string, result: SendEmailResult): void => {
+      results.push({
+        scopedKey: key,
+        result,
+        workspaceId,
+        countsForDeliverability: false,
+        sentRecorded: true,
+        eventPublished: true,
+      });
+    };
+    const dispatches: DispatchPlan[] = [];
+    fresh.forEach(({ key, req, hash }, i) => {
+      const check = checks[i];
+      if (!check) return;
+      let plan: FreshSendPlan;
+      try {
+        plan = this.planFreshSend(req, key, () => hash, check);
+      } catch (error) {
+        // Nothing was claimed or sent for this item.
+        outcomes.set(key, { ok: false, error });
+        return;
+      }
+      if (plan.kind === "dispatch") {
+        dispatches.push(plan);
+        return;
+      }
+      outcomes.set(key, { ok: true, result: plan.result });
+      if (plan.finalize) finalizeSettled(key, req.workspaceId, plan.result);
+    });
+
+    // Atomic dispatch-intent claim. Only claimed items ever reach a provider.
+    const claims =
+      dispatches.length > 0
+        ? await ctx.markDispatchStartedBatch(
+            dispatches.map(({ intent, req }) => ({
+              ...intent,
+              tenantKey: req.tenantKey,
+              fromEmail: req.fromEmail,
+            })),
+          )
+        : new Map<string, SendDispatchClaim>();
+
+    // From here on nothing rejects the batch: every failure becomes a per-item outcome.
+    const failedKeys: string[] = [];
+    const byProvider = new Map<
+      MailProviderDispatch,
+      { readonly intent: SendDispatchIntent; readonly payload: MailProviderSendPayload }[]
+    >();
+    for (const plan of dispatches) {
+      const { scopedKey, workspaceId, deliveryId } = plan.intent;
+      const claim = claims.get(scopedKey) ?? CONFLICT_CLAIM;
+      if (claim.claimed) {
+        let payload: MailProviderSendPayload;
+        try {
+          payload = providerPayload(plan);
+        } catch (error) {
+          failedKeys.push(scopedKey);
+          outcomes.set(scopedKey, { ok: false, error });
+          continue;
+        }
+        const group = byProvider.get(plan.provider) ?? [];
+        group.push({ intent: plan.intent, payload });
+        byProvider.set(plan.provider, group);
+      } else if (claim.blockedReason === "conflict") {
+        outcomes.set(scopedKey, { ok: false, error: new ActiveDispatchInFlightError(scopedKey) });
+      } else {
+        const refusal = unmailableResult(
+          claim.blockedReason === "suppressed" ? claim.suppressReason : claim.blockedReason,
+          deliveryId,
+          plan.provider.provider,
+        );
+        outcomes.set(scopedKey, { ok: true, result: refusal.result });
+        if (refusal.finalize) finalizeSettled(scopedKey, workspaceId, refusal.result);
+      }
+    }
+
+    const dispatched = await Promise.all(
+      [...byProvider].map(async ([provider, group]) => ({
+        group,
+        accepted: await dispatchToProvider(
+          provider,
+          group.map(({ payload }) => payload),
+          limit,
+        ),
+      })),
+    );
+    const hasEventSink = this.onEvent !== undefined;
+    const sentBookkeeping: BatchBookkeeping[] = [];
+    for (const { group, accepted } of dispatched) {
+      group.forEach(({ intent }, i) => {
+        const outcome = accepted[i];
+        if (!outcome || !outcome.ok) {
+          failedKeys.push(intent.scopedKey);
+          outcomes.set(intent.scopedKey, { ok: false, error: outcome?.error });
+          return;
+        }
+        let result: SendEmailResult;
+        let sentEvent: CanonicalMessagingEvent;
+        try {
+          const providerMessageId = outcome.providerMessageId;
+          result = {
+            ok: true,
+            deliveryId: intent.deliveryId,
+            provider: intent.provider,
+            providerMessageId,
+            status: "sent",
+          };
+          sentEvent = buildMessageSentEvent(intent.eventTemplate, providerMessageId);
+        } catch (error) {
+          // Accepted but unrecordable: keep the claim as unknown so a retry never re-sends, and leave
+          // every sibling's receipt and outcome intact.
+          failedKeys.push(intent.scopedKey);
+          outcomes.set(intent.scopedKey, { ok: false, error });
+          return;
+        }
+        results.push({
+          scopedKey: intent.scopedKey,
+          result,
+          workspaceId: intent.workspaceId,
+          recipientEmailHmac: intent.recipientEmailHmac,
+          occurredAtMs: intent.occurredAtMs,
+          countsForDeliverability: intent.countsForDeliverability,
+          sentRecorded: !intent.countsForDeliverability,
+          eventPublished: !hasEventSink,
+          ...(hasEventSink ? { pendingEvent: sentEvent } : {}),
+        });
+        sentBookkeeping.push({
+          scopedKey: intent.scopedKey,
+          result,
+          ...(intent.countsForDeliverability
+            ? {
+                sentRecord: {
+                  workspaceId: intent.workspaceId,
+                  eventId: intent.deliveryId,
+                  occurredAtMs: intent.occurredAtMs,
+                },
+              }
+            : {}),
+          ...(hasEventSink
+            ? {
+                publish: {
+                  workspaceId: intent.workspaceId,
+                  recipientHash: intent.recipientEmailHmac,
+                  event: sentEvent,
+                },
+              }
+            : {}),
+        });
+      });
+    }
+
+    // Persist unknown transitions, accepted deliveries, and finalizable suppressions BEFORE fallible
+    // bookkeeping. A failed unknown write reports stale keys as errors, like `send`. Failed dispatches keep
+    // their provider error and their "dispatching" record, so retries still halt as unknown.
+    const unknownKeys = [...staleKeys, ...failedKeys];
+    const failAll = (scopedKeys: readonly string[], error: unknown): void => {
+      for (const key of scopedKeys) outcomes.set(key, { ok: false, error });
+    };
+    const resultKeys = results.map(({ scopedKey }) => scopedKey);
+    let resultsPersisted = true;
+    if (ctx.recordDispatchOutcomesBatch) {
+      if (unknownKeys.length > 0 || results.length > 0) {
+        try {
+          await ctx.recordDispatchOutcomesBatch({ unknownKeys, results });
+        } catch (error) {
+          resultsPersisted = false;
+          failAll([...staleKeys, ...resultKeys], error);
+        }
+      }
+    } else {
+      if (unknownKeys.length > 0) {
+        try {
+          await ctx.markDispatchUnknownBatch(unknownKeys);
+        } catch (error) {
+          failAll(staleKeys, error);
+        }
+      }
+      if (results.length > 0) {
+        try {
+          await ctx.recordResultBatch(results);
+        } catch (error) {
+          resultsPersisted = false;
+          failAll(resultKeys, error);
+        }
+      }
+    }
+    if (resultsPersisted) {
+      for (const entry of sentBookkeeping) bookkeeping.set(entry.scopedKey, entry);
+    }
+
+    const ordered = [...items.keys()].flatMap((key) => bookkeeping.get(key) ?? []);
+    await this.finishBookkeeping(ctx, ordered, outcomes);
+    return outcomes;
+  }
+
+  /**
+   * Mailability verdicts for fresh batch items, aligned with `fresh`. A subclass that overrides
+   * `checkMailability` gets that override per item. Otherwise one suppression read per workspace and at
+   * most one tenant read per workspace.
+   */
+  private async preflightChecks(
+    fresh: readonly FreshBatchItem[],
+  ): Promise<readonly MailabilityVerdict[]> {
+    if (this.checkMailability !== UnifiedSenderService.prototype.checkMailability) {
+      return Promise.all(fresh.map(({ req }) => this.checkMailability(mailabilityParamsFor(req))));
+    }
+    const tenantStats = new Map<string, Promise<TenantStats>>();
+    const loadTenant = (workspaceId: string): Promise<TenantStats> => {
+      let stats = tenantStats.get(workspaceId);
+      if (!stats) {
+        stats = this.deliverability.getStats(workspaceId);
+        tenantStats.set(workspaceId, stats);
+      }
+      return stats;
+    };
+    const suppressed = await this.lookupSuppressions(
+      fresh.map(({ req, hash }) => ({ workspaceId: req.workspaceId, hash })),
+    );
+    return Promise.all(
+      fresh.map(({ req }, i) =>
+        evaluateMailability(suppressed[i] ?? null, mailabilityParamsFor(req), () =>
+          loadTenant(req.workspaceId),
+        ),
+      ),
+    );
+  }
+
+  private replayBookkeeping(
+    scopedKey: string,
+    req: SendEmailRequest,
+    existing: SendIdempotencyRecord,
+  ): BatchBookkeeping {
+    const needsSentRecord =
+      !existing.sentRecorded &&
+      existing.countsForDeliverability &&
+      existing.result.status === "sent";
+    const targetWorkspaceId = existing.workspaceId || req.workspaceId;
+    return {
+      scopedKey,
+      result: existing.result,
+      ...(needsSentRecord
+        ? {
+            sentRecord: {
+              workspaceId: req.workspaceId,
+              eventId: existing.result.deliveryId,
+              occurredAtMs: existing.occurredAtMs,
+            },
+          }
+        : {}),
+      ...(!existing.eventPublished
+        ? {
+            publish: {
+              workspaceId: targetWorkspaceId,
+              recipientHash:
+                existing.recipientEmailHmac ??
+                existing.eventTemplate?.recipientEmailHmac ??
+                this.recipientEmailHmac(targetWorkspaceId, req.toEmail),
+              ...(existing.pendingEvent && this.onEvent ? { event: existing.pendingEvent } : {}),
+            },
+          }
+        : {}),
+    };
+  }
+
+  /**
+   * Finishes deliverability counting and event publication for accepted and replayed items, then records
+   * both in one `markBookkeepingBatch`. Mirrors `send`: the first bookkeeping error becomes the outcome.
+   * Each workspace runs on its own, so one workspace's slow or failed store call never holds back or fails
+   * another workspace's items.
+   */
+  private async finishBookkeeping(
+    ctx: SendIdempotencyBatchContext,
+    items: readonly BatchBookkeeping[],
+    outcomes: Map<string, SendBatchItemOutcome>,
+  ): Promise<void> {
+    const errors = new Map<string, unknown>();
+    const fail = (key: string, error: unknown): void => {
+      if (!errors.has(key)) errors.set(key, error);
+    };
+
+    const sentRecorded = new Set<string>();
+    const sentByWorkspace = new Map<string, BatchBookkeeping[]>();
+    const published = new Set<string>();
+    const publishByWorkspace = new Map<
+      string,
+      { readonly key: string; readonly hash: string; readonly event: CanonicalMessagingEvent }[]
+    >();
+    for (const item of items) {
+      if (item.sentRecord) {
+        const group = sentByWorkspace.get(item.sentRecord.workspaceId) ?? [];
+        group.push(item);
+        sentByWorkspace.set(item.sentRecord.workspaceId, group);
+      }
+      if (!item.publish) continue;
+      if (item.publish.event === undefined) {
+        published.add(item.scopedKey);
+        continue;
+      }
+      const group = publishByWorkspace.get(item.publish.workspaceId) ?? [];
+      group.push({
+        key: item.scopedKey,
+        hash: item.publish.recipientHash,
+        event: item.publish.event,
+      });
+      publishByWorkspace.set(item.publish.workspaceId, group);
+    }
+
+    const recordSentFor = async (
+      workspaceId: string,
+      group: readonly BatchBookkeeping[],
+    ): Promise<void> => {
+      const entries = group.flatMap(({ sentRecord }) =>
+        sentRecord ? [{ eventId: sentRecord.eventId, occurredAtMs: sentRecord.occurredAtMs }] : [],
+      );
+      if (this.deliverability.recordSentMany) {
+        try {
+          await this.deliverability.recordSentMany(workspaceId, entries);
+          for (const item of group) sentRecorded.add(item.scopedKey);
+        } catch (error) {
+          for (const item of group) fail(item.scopedKey, error);
+        }
+        return;
+      }
+      await Promise.all(
+        group.map(async (item, i) => {
+          const entry = entries[i];
+          try {
+            await this.deliverability.recordSent(workspaceId, entry?.eventId, entry?.occurredAtMs);
+            sentRecorded.add(item.scopedKey);
+          } catch (error) {
+            fail(item.scopedKey, error);
+          }
+        }),
+      );
+    };
+
+    // Re-read suppressions AFTER provider acceptance so a recipient erased mid-flight is redacted, and
+    // publish this workspace's events as soon as its own read returns.
+    const publishFor = async (
+      workspaceId: string,
+      group: readonly {
+        readonly key: string;
+        readonly hash: string;
+        readonly event: CanonicalMessagingEvent;
+      }[],
+    ): Promise<void> => {
+      const live = await this.readSuppressions(
+        workspaceId,
+        group.map(({ hash }) => hash),
+      );
+      const ready: { readonly key: string; readonly event: CanonicalMessagingEvent }[] = [];
+      for (const { key, hash, event } of group) {
+        const lookup = live.get(hash);
+        if (lookup?.status !== "fulfilled") {
+          fail(key, lookup?.reason);
+          continue;
+        }
+        const erased = lookup.value?.reason === "erased_tombstone";
+        ready.push({ key, event: erased ? redactTombstonedEvent(event) : event });
+      }
+      if (ready.length === 0) return;
+      if (this.onEventBatch) {
+        try {
+          await this.onEventBatch(ready.map(({ event }) => event));
+          for (const { key } of ready) published.add(key);
+        } catch (error) {
+          for (const { key } of ready) fail(key, error);
+        }
+        return;
+      }
+      await Promise.all(
+        ready.map(async ({ key, event }) => {
+          try {
+            await this.onEvent?.(event);
+            published.add(key);
+          } catch (error) {
+            fail(key, error);
+          }
+        }),
+      );
+    };
+
+    await Promise.all([
+      ...[...sentByWorkspace].map(([workspaceId, group]) => recordSentFor(workspaceId, group)),
+      ...[...publishByWorkspace].map(([workspaceId, group]) => publishFor(workspaceId, group)),
+    ]);
+
+    const marks: SendIdempotencyBookkeepingEntry[] = items
+      .filter(({ scopedKey }) => sentRecorded.has(scopedKey) || published.has(scopedKey))
+      .map(({ scopedKey }) => ({
+        scopedKey,
+        sentRecorded: sentRecorded.has(scopedKey),
+        eventPublished: published.has(scopedKey),
+      }));
+    if (marks.length > 0) {
+      try {
+        await ctx.markBookkeepingBatch(marks);
+      } catch (error) {
+        for (const { scopedKey } of marks) fail(scopedKey, error);
+      }
+    }
+
+    for (const item of items) {
+      outcomes.set(
+        item.scopedKey,
+        errors.has(item.scopedKey)
+          ? { ok: false, error: errors.get(item.scopedKey) }
+          : { ok: true, result: item.result },
+      );
+    }
+  }
+
+  /**
+   * Reads suppressions for one workspace's distinct hashes: one `getMany`, or `get` per hash when
+   * `getMany` is absent. A failed read settles as rejected for exactly the hashes it covered, and a
+   * throwing `found.get(hash)` settles only that hash as rejected.
+   */
+  private async readSuppressions(
+    workspaceId: string,
+    hashes: readonly string[],
+  ): Promise<ReadonlyMap<string, SuppressionLookup>> {
+    const unique = [...new Set(hashes)];
+    if (this.suppressions.getMany) {
+      let found: ReadonlyMap<string, SuppressionRecord>;
+      try {
+        found = await this.suppressions.getMany(workspaceId, unique);
+      } catch (reason) {
+        return new Map(unique.map((hash) => [hash, { status: "rejected", reason }]));
+      }
+      // A lookup that throws for one hash settles only that hash as rejected.
+      return new Map(
+        unique.map((hash): [string, SuppressionLookup] => {
+          try {
+            return [hash, { status: "fulfilled", value: found.get(hash) ?? null }];
+          } catch (reason) {
+            return [hash, { status: "rejected", reason }];
+          }
+        }),
+      );
+    }
+    const settled = await Promise.allSettled(
+      unique.map(async (hash) => this.suppressions.get(workspaceId, hash)),
+    );
+    return new Map(unique.map((hash, i) => [hash, settled[i] as SuppressionLookup]));
+  }
+
+  /** Preflight suppression lookup aligned with `lookups`. Any failed read rejects: nothing was sent. */
+  private async lookupSuppressions(
+    lookups: readonly { readonly workspaceId: string; readonly hash: string }[],
+  ): Promise<readonly (SuppressionRecord | null)[]> {
+    const hashesByWorkspace = new Map<string, string[]>();
+    for (const { workspaceId, hash } of lookups) {
+      const hashes = hashesByWorkspace.get(workspaceId) ?? [];
+      hashes.push(hash);
+      hashesByWorkspace.set(workspaceId, hashes);
+    }
+    const live = new Map(
+      await Promise.all(
+        [...hashesByWorkspace].map(
+          async ([workspaceId, hashes]) =>
+            [workspaceId, await this.readSuppressions(workspaceId, hashes)] as const,
+        ),
+      ),
+    );
+    return lookups.map(({ workspaceId, hash }) => {
+      const lookup = live.get(workspaceId)?.get(hash);
+      if (lookup?.status === "rejected") throw lookup.reason;
+      return lookup?.value ?? null;
     });
   }
 
