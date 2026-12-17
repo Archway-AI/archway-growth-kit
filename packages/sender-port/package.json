@@ -1,6 +1,6 @@
 {
   "name": "@archwayai/sender-port",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "author": "Archway AI",
   "description": "Shared mail delivery port, unified HMAC-SHA256 suppressions, RFC 8058 one-click unsubscribe, deliverability circuit breaker, and Resend/SES feedback webhook parsers",
