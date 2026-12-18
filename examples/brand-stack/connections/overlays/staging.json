@@ -1,0 +1,7 @@
+{
+  "resources": {
+    "linkDomain": {
+      "customDomain": "staging-go.northwind-goods.example"
+    }
+  }
+}

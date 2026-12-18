@@ -1,0 +1,55 @@
+{
+  "schema": "archway.connect.config.v1",
+  "schema_version": "1",
+  "content_sha256": "9f744888b21ef2bb30765ece0a245c12bcc1d6d0c2f1f2a7e43c54bea9e2652f",
+  "resources": {
+    "profiles": [
+      {
+        "bindings": [
+          {
+            "accessMode": "read_only_all",
+            "accountSlug": "default",
+            "serverSlug": "notion"
+          },
+          {
+            "accessMode": "explicit",
+            "accountSlug": "default",
+            "allowedTools": ["get_balance_summary"],
+            "serverSlug": "stripe"
+          }
+        ],
+        "displayName": "Growth Ops Read-Only",
+        "slug": "growth-ops-ro",
+        "status": "active"
+      }
+    ],
+    "servers": [
+      {
+        "allowedReadTools": ["notion-fetch", "notion-search"],
+        "allowedWriteTools": ["notion-create-comment"],
+        "authMode": "oauth21_cimd",
+        "displayName": "Notion MCP",
+        "endpointUrl": "https://mcp.notion.com/mcp",
+        "maxResponseBytes": 1048576,
+        "scopes": [],
+        "slug": "notion",
+        "status": "active",
+        "timeoutMs": 15000,
+        "trustClass": "external_oauth"
+      },
+      {
+        "allowedReadTools": ["get_balance_summary", "stripe_api_read"],
+        "allowedWriteTools": ["stripe_api_write"],
+        "authMode": "oauth21_dcr",
+        "displayName": "Stripe MCP",
+        "endpointUrl": "https://mcp.stripe.com",
+        "maxResponseBytes": 1048576,
+        "scopes": [],
+        "slug": "stripe",
+        "status": "active",
+        "timeoutMs": 15000,
+        "trustClass": "external_oauth"
+      }
+    ]
+  }
+}

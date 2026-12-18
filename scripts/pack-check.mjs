@@ -65,6 +65,12 @@ const PACKAGES = [
       "package/dist/agent-pack.d.ts",
       "package/dist/cli.js",
       "package/dist/cli.d.ts",
+      "package/dist/stack.js",
+      "package/dist/stack.d.ts",
+      "package/dist/stack-cli.js",
+      "package/dist/stack-cli.d.ts",
+      "package/dist/stack-cli-main.js",
+      "package/dist/stack-cli-main.d.ts",
     ],
     smokeImports: [
       "dist/index.js",
@@ -73,6 +79,8 @@ const PACKAGES = [
       "dist/plan.js",
       "dist/agent-pack.js",
       "dist/cli.js",
+      "dist/stack.js",
+      "dist/stack-cli.js",
     ],
   },
   {
@@ -182,6 +190,20 @@ try {
       const mod = await import(pathToFileURL(join(extractDir, "package", rel)).href);
       if (Object.keys(mod).length === 0) {
         throw new Error(`${pkg.name}: smoke import ${rel} had no runtime exports`);
+      }
+    }
+
+    if (packedPkg.bin && typeof packedPkg.bin === "object") {
+      for (const [binName, binRel] of Object.entries(packedPkg.bin)) {
+        const binOut = execFileSync(
+          process.execPath,
+          [join(extractDir, "package", String(binRel)), "--version", "--json"],
+          { encoding: "utf8" },
+        );
+        const parsedBin = JSON.parse(binOut);
+        if (parsedBin.schema_version !== "1" || parsedBin.version !== packedPkg.version) {
+          throw new Error(`${pkg.name}: bin "${binName}" returned unexpected version envelope`);
+        }
       }
     }
 

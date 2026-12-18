@@ -20,6 +20,9 @@
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "archway-stack": "./dist/stack-cli-main.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -44,6 +47,14 @@
     "./cli": {
       "types": "./dist/cli.d.ts",
       "import": "./dist/cli.js"
+    },
+    "./stack": {
+      "types": "./dist/stack.d.ts",
+      "import": "./dist/stack.js"
+    },
+    "./stack-cli": {
+      "types": "./dist/stack-cli.d.ts",
+      "import": "./dist/stack-cli.js"
     }
   },
   "files": [

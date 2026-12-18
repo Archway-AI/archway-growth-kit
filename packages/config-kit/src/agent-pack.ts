@@ -30,7 +30,10 @@ import {
 
 export const PERMISSIONS_SCHEMA_ID = "archway.permissions.v1" as const;
 export const AGENT_PACK_MANIFEST_SCHEMA_ID = "archway.agent-pack.v1" as const;
+export const LEGACY_AGENT_PACK_MANIFEST_SCHEMA_ID = "archway.agent_pack.v1" as const;
 export const DEFAULT_AGENT_PACK_MANIFEST_FILE = "archway.manifest.json" as const;
+
+export type AgentPackManifestCompat = "strict" | "estate-v1";
 
 const MCP_HEADER_PLACEHOLDER_PATTERN = /^(?:(?:Bearer|Basic)\s+)?\$\{[A-Z_][A-Z0-9_]{0,127}\}$/;
 const HEADER_PAIR_PLACEHOLDER_PATTERN =
@@ -63,6 +66,19 @@ const ALLOWED_MANIFEST_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
   "no_symlinks",
   "files",
 ]);
+
+const ALLOWED_ESTATE_V1_MANIFEST_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
+  "schema",
+  "service",
+  "package",
+  "config_schema",
+  "version",
+  "package_version",
+  "no_symlinks",
+  "files",
+]);
+
+const PREFIXED_SHA256_HEX_PATTERN = /^sha256:([0-9a-f]{64})$/;
 
 const SECRET_CLI_FLAG_NAMES: ReadonlySet<string> = new Set([
   "apikey",
@@ -978,6 +994,7 @@ export interface VerifyAgentPackManifestOptions {
   readonly expectedService?: string;
   readonly expectedConfigSchema?: string;
   readonly scanForSecrets?: boolean;
+  readonly compat?: AgentPackManifestCompat;
 }
 
 export interface VerifyAgentPackManifestResult {
@@ -1490,9 +1507,14 @@ export function verifyAgentPackManifest(
   }
 
   const findings: AgentPackVerifyFinding[] = [];
+  const compat: AgentPackManifestCompat = options.compat ?? "strict";
+  const isEstateCompat = compat === "estate-v1";
+  const allowedTopKeys = isEstateCompat
+    ? ALLOWED_ESTATE_V1_MANIFEST_TOP_LEVEL_KEYS
+    : ALLOWED_MANIFEST_TOP_LEVEL_KEYS;
 
   for (const topKey of Object.getOwnPropertyNames(parsedRaw).toSorted(compareCodePoints)) {
-    if (!ALLOWED_MANIFEST_TOP_LEVEL_KEYS.has(topKey)) {
+    if (!allowedTopKeys.has(topKey)) {
       findings.push({
         code: "INVALID_MANIFEST",
         path: `${manifestFile}.${topKey}`,
@@ -1514,15 +1536,28 @@ export function verifyAgentPackManifest(
     }
   }
 
-  if (parsedRaw.schema !== AGENT_PACK_MANIFEST_SCHEMA_ID) {
+  const schemaValid =
+    parsedRaw.schema === AGENT_PACK_MANIFEST_SCHEMA_ID ||
+    (isEstateCompat && parsedRaw.schema === LEGACY_AGENT_PACK_MANIFEST_SCHEMA_ID);
+  if (!schemaValid) {
     findings.push({
       code: "INVALID_MANIFEST_SCHEMA",
       path: `${manifestFile}.schema`,
-      message: `Manifest schema must equal "${AGENT_PACK_MANIFEST_SCHEMA_ID}".`,
+      message: isEstateCompat
+        ? `Manifest schema must equal "${AGENT_PACK_MANIFEST_SCHEMA_ID}" or "${LEGACY_AGENT_PACK_MANIFEST_SCHEMA_ID}".`
+        : `Manifest schema must equal "${AGENT_PACK_MANIFEST_SCHEMA_ID}".`,
     });
   }
 
-  if (typeof parsedRaw.no_symlinks !== "boolean") {
+  if (parsedRaw.no_symlinks === undefined) {
+    if (!isEstateCompat) {
+      findings.push({
+        code: "INVALID_MANIFEST",
+        path: `${manifestFile}.no_symlinks`,
+        message: "Manifest must declare boolean no_symlinks.",
+      });
+    }
+  } else if (typeof parsedRaw.no_symlinks !== "boolean") {
     findings.push({
       code: "INVALID_MANIFEST",
       path: `${manifestFile}.no_symlinks`,
@@ -1536,20 +1571,52 @@ export function verifyAgentPackManifest(
     });
   }
 
-  if (typeof parsedRaw.service !== "string" || parsedRaw.service.trim().length === 0) {
+  const hasService = Object.hasOwn(parsedRaw, "service");
+  const hasPackage = isEstateCompat && Object.hasOwn(parsedRaw, "package");
+  let resolvedService = "";
+  if (hasService && hasPackage && parsedRaw.service !== parsedRaw.package) {
+    findings.push({
+      code: "INVALID_MANIFEST",
+      path: `${manifestFile}.service`,
+      message: "Manifest must not declare conflicting service and package identifiers.",
+    });
+  } else if (hasService) {
+    if (typeof parsedRaw.service !== "string" || parsedRaw.service.trim().length === 0) {
+      findings.push({
+        code: "INVALID_MANIFEST",
+        path: `${manifestFile}.service`,
+        message: "Manifest requires a non-empty string service identifier.",
+      });
+    } else {
+      resolvedService = parsedRaw.service;
+    }
+  } else if (hasPackage) {
+    if (typeof parsedRaw.package !== "string" || parsedRaw.package.trim().length === 0) {
+      findings.push({
+        code: "INVALID_MANIFEST",
+        path: `${manifestFile}.package`,
+        message: "Manifest requires a non-empty string package identifier.",
+      });
+    } else {
+      resolvedService = parsedRaw.package;
+    }
+  } else {
     findings.push({
       code: "INVALID_MANIFEST",
       path: `${manifestFile}.service`,
       message: "Manifest requires a non-empty string service identifier.",
     });
-  } else if (
+  }
+
+  if (
+    resolvedService.length > 0 &&
     options.expectedService !== undefined &&
-    parsedRaw.service !== options.expectedService
+    resolvedService !== options.expectedService
   ) {
     findings.push({
       code: "MANIFEST_SERVICE_MISMATCH",
       path: `${manifestFile}.service`,
-      message: `Expected manifest service "${options.expectedService}", got "${parsedRaw.service}".`,
+      message: `Expected manifest service "${options.expectedService}", got "${resolvedService}".`,
     });
   }
 
@@ -1573,7 +1640,63 @@ export function verifyAgentPackManifest(
     });
   }
 
-  if (typeof parsedRaw.version !== "string" || parsedRaw.version.trim().length === 0) {
+  let resolvedVersion = "1";
+  const hasVersion = Object.hasOwn(parsedRaw, "version");
+  const hasPackageVersion = isEstateCompat && Object.hasOwn(parsedRaw, "package_version");
+  if (hasVersion && hasPackageVersion) {
+    const versionValid =
+      typeof parsedRaw.version === "string" && parsedRaw.version.trim().length > 0;
+    const pkgVersionValid =
+      typeof parsedRaw.package_version === "string" && parsedRaw.package_version.trim().length > 0;
+    if (!versionValid) {
+      findings.push({
+        code: "INVALID_MANIFEST",
+        path: `${manifestFile}.version`,
+        message: "Manifest requires a non-empty string version.",
+      });
+    }
+    if (!pkgVersionValid) {
+      findings.push({
+        code: "INVALID_MANIFEST",
+        path: `${manifestFile}.package_version`,
+        message: "Manifest requires a non-empty string package_version.",
+      });
+    }
+    if (versionValid && pkgVersionValid) {
+      if (parsedRaw.version !== parsedRaw.package_version) {
+        findings.push({
+          code: "INVALID_MANIFEST",
+          path: `${manifestFile}.version`,
+          message: "Manifest must not declare conflicting version and package_version values.",
+        });
+      } else {
+        resolvedVersion = parsedRaw.version as string;
+      }
+    }
+  } else if (hasVersion) {
+    if (typeof parsedRaw.version !== "string" || parsedRaw.version.trim().length === 0) {
+      findings.push({
+        code: "INVALID_MANIFEST",
+        path: `${manifestFile}.version`,
+        message: "Manifest requires a non-empty string version.",
+      });
+    } else {
+      resolvedVersion = parsedRaw.version;
+    }
+  } else if (hasPackageVersion) {
+    if (
+      typeof parsedRaw.package_version !== "string" ||
+      parsedRaw.package_version.trim().length === 0
+    ) {
+      findings.push({
+        code: "INVALID_MANIFEST",
+        path: `${manifestFile}.package_version`,
+        message: "Manifest requires a non-empty string package_version.",
+      });
+    } else {
+      resolvedVersion = parsedRaw.package_version;
+    }
+  } else if (!isEstateCompat) {
     findings.push({
       code: "INVALID_MANIFEST",
       path: `${manifestFile}.version`,
@@ -1627,19 +1750,41 @@ export function verifyAgentPackManifest(
 
     declaredSet.add(relPath);
     const meta = parsedRaw.files[relPath];
-    if (
-      !isPlainObject(meta) ||
-      Object.getOwnPropertyNames(meta).length !== 2 ||
-      typeof meta.bytes !== "number" ||
-      !Number.isSafeInteger(meta.bytes) ||
-      meta.bytes < 0 ||
-      typeof meta.sha256 !== "string" ||
-      !SHA256_HEX_PATTERN.test(meta.sha256)
+    let expectedBytes: number | null = null;
+    let expectedShaHex: string | null = null;
+
+    if (isEstateCompat && typeof meta === "string") {
+      const prefixed = PREFIXED_SHA256_HEX_PATTERN.exec(meta);
+      if (prefixed?.[1]) {
+        expectedShaHex = prefixed[1];
+      }
+    } else if (
+      isPlainObject(meta) &&
+      Object.getOwnPropertyNames(meta).length === 2 &&
+      typeof meta.bytes === "number" &&
+      Number.isSafeInteger(meta.bytes) &&
+      meta.bytes >= 0 &&
+      typeof meta.sha256 === "string"
     ) {
+      if (SHA256_HEX_PATTERN.test(meta.sha256)) {
+        expectedBytes = meta.bytes;
+        expectedShaHex = meta.sha256;
+      } else if (isEstateCompat) {
+        const prefixed = PREFIXED_SHA256_HEX_PATTERN.exec(meta.sha256);
+        if (prefixed?.[1]) {
+          expectedBytes = meta.bytes;
+          expectedShaHex = prefixed[1];
+        }
+      }
+    }
+
+    if (expectedShaHex === null) {
       findings.push({
         code: "INVALID_MANIFEST_ENTRY",
         path: relPath,
-        message: `Manifest entry "${relPath}" must specify only integer "bytes" >= 0 and 64-hex "sha256".`,
+        message: isEstateCompat
+          ? `Manifest entry "${relPath}" must specify integer "bytes" >= 0 with a 64-hex (or sha256:-prefixed) digest, or a "sha256:<64-hex>" digest string.`
+          : `Manifest entry "${relPath}" must specify only integer "bytes" >= 0 and 64-hex "sha256".`,
       });
       continue;
     }
@@ -1715,21 +1860,21 @@ export function verifyAgentPackManifest(
     const contents = fileRead.contents;
     const actualSha = sha256Hex(contents);
 
-    if (contents.byteLength !== meta.bytes) {
+    if (expectedBytes !== null && contents.byteLength !== expectedBytes) {
       findings.push({
         code: "BYTE_SIZE_MISMATCH",
         path: relPath,
-        message: `Byte size mismatch for "${relPath}": expected ${meta.bytes}, actual ${contents.byteLength}.`,
+        message: `Byte size mismatch for "${relPath}": expected ${expectedBytes}, actual ${contents.byteLength}.`,
       });
     }
 
-    const expectedHashBytes = Buffer.from(meta.sha256, "hex");
+    const expectedHashBytes = Buffer.from(expectedShaHex, "hex");
     const actualHashBytes = Buffer.from(actualSha, "hex");
     if (!timingSafeEqual(expectedHashBytes, actualHashBytes)) {
       findings.push({
         code: "CHECKSUM_MISMATCH",
         path: relPath,
-        message: `SHA-256 mismatch for "${relPath}": expected ${meta.sha256}, actual ${actualSha}.`,
+        message: `SHA-256 mismatch for "${relPath}": expected ${expectedShaHex}, actual ${actualSha}.`,
       });
     }
 
@@ -1765,7 +1910,7 @@ export function verifyAgentPackManifest(
     }
 
     Object.defineProperty(verifiedFiles, relPath, {
-      value: { bytes: meta.bytes, sha256: meta.sha256 },
+      value: { bytes: contents.byteLength, sha256: expectedShaHex },
       enumerable: true,
       writable: true,
       configurable: true,
@@ -1786,10 +1931,11 @@ export function verifyAgentPackManifest(
   const verifiedManifest: AgentPackManifest | null = ok
     ? {
         schema: AGENT_PACK_MANIFEST_SCHEMA_ID,
-        service: parsedRaw.service as string,
+        service: resolvedService,
         config_schema: parsedRaw.config_schema as string,
-        version: parsedRaw.version as string,
-        no_symlinks: parsedRaw.no_symlinks as boolean,
+        version: resolvedVersion,
+        no_symlinks:
+          typeof parsedRaw.no_symlinks === "boolean" ? parsedRaw.no_symlinks : requireNoSymlinks,
         files: verifiedFiles,
       }
     : null;

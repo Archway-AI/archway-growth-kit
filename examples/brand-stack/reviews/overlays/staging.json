@@ -1,0 +1,11 @@
+{
+  "resources": {
+    "host": {
+      "deployment": "staging",
+      "storefront_base_url": "https://staging.northwind-goods.example"
+    },
+    "publish_policy": {
+      "decision_sla_hours": 24
+    }
+  }
+}

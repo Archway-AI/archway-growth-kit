@@ -1,0 +1,8 @@
+{
+  "resources": {
+    "tenantKey": "northwind-goods:staging",
+    "testSendSettings": {
+      "maxPerHour": 10
+    }
+  }
+}

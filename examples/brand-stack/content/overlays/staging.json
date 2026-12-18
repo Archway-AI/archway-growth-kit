@@ -1,0 +1,7 @@
+{
+  "resources": {
+    "site": {
+      "base_url": "https://staging-docs.northwind-goods.example"
+    }
+  }
+}
