@@ -7,6 +7,7 @@ import {
   buildStoreScope,
   createPinnedAppRegistry,
   parseStoreScope,
+  resolveAppDeepLink,
   validateConsoleAppManifest,
 } from "../src/manifest.ts";
 
@@ -184,5 +185,118 @@ describe("buildStoreScope / parseStoreScope", () => {
     expect(parseStoreScope("store:has space")).toBeNull();
     expect(parseStoreScope(null as unknown as string)).toBeNull();
     expect(() => buildStoreScope("invalid space")).toThrow();
+  });
+});
+
+describe("launcherOrder and resolveAppDeepLink", () => {
+  it("sorts pinned registry apps by launcherOrder then slug and resolves validated deepLinks fail-closed", () => {
+    const reviews = sampleManifest({
+      appSlug: "reviews",
+      displayName: "Reviews",
+      launcherOrder: 10,
+      surfaces: {
+        studioUrl: "https://reviews.archwayai.com",
+        apiBaseUrl: "https://api.reviews.archwayai.com",
+        healthPath: "/health",
+        readyPath: "/ready",
+        configBasePath: "/v1/config",
+      },
+      config: {
+        schema: "archway.reviews.config.v1",
+        supportsPlanHash: true,
+        supportsDryRun: true,
+      },
+      deepLinks: {
+        home: "/",
+        review: "/reviews/{id}",
+        nested: "/stores/{storeId}/reviews/{reviewId}",
+      },
+      pairedApps: ["convert"],
+    });
+    const convert = sampleManifest({ launcherOrder: 30 });
+    const registry = createPinnedAppRegistry([convert, reviews]);
+    expect(registry.list().map((m) => m.appSlug)).toEqual(["reviews", "convert"]);
+
+    const reviewsManifest = registry.getBySlug("reviews")!;
+    expect(resolveAppDeepLink(reviewsManifest, "home")).toBe("https://reviews.archwayai.com");
+    expect(resolveAppDeepLink(reviewsManifest, "review", { id: "rev_123" })).toBe(
+      "https://reviews.archwayai.com/reviews/rev_123",
+    );
+    expect(
+      resolveAppDeepLink(reviewsManifest, "nested", {
+        storeId: "11111111-1111-4111-8111-111111111111",
+        reviewId: "rev:42",
+      }),
+    ).toBe(
+      "https://reviews.archwayai.com/stores/11111111-1111-4111-8111-111111111111/reviews/rev%3A42",
+    );
+
+    // Fail-closed on traversal, missing/extra params, unknown keys, null manifest, and loopback HTTP without opt-in
+    expect(() => resolveAppDeepLink(null as unknown as typeof reviewsManifest, "home")).toThrow(
+      /plain object/,
+    );
+    expect(() => resolveAppDeepLink(reviewsManifest, "unknown")).toThrow();
+    expect(() => resolveAppDeepLink(reviewsManifest, "review", {})).toThrow();
+    expect(() =>
+      resolveAppDeepLink(reviewsManifest, "review", { id: "rev_1", extra: "bad" }),
+    ).toThrow();
+    expect(() => resolveAppDeepLink(reviewsManifest, "review", { id: ".." })).toThrow();
+    expect(() => resolveAppDeepLink(reviewsManifest, "review", { id: "a/b" })).toThrow();
+
+    const devValidated = validateConsoleAppManifest(
+      sampleManifest({
+        surfaces: {
+          studioUrl: "http://127.0.0.1:4100",
+          apiBaseUrl: "http://127.0.0.1:4200",
+          healthPath: "/health",
+          readyPath: "/ready",
+          configBasePath: "/v1/config",
+        },
+        deepLinks: { item: "/items/{id}" },
+      }),
+      { allowLoopbackHttp: true },
+    );
+    expect(devValidated.ok).toBe(true);
+    if (devValidated.ok) {
+      expect(() => resolveAppDeepLink(devValidated.manifest, "item", { id: "1" })).toThrow(
+        /Invalid studioUrl/,
+      );
+      expect(
+        resolveAppDeepLink(devValidated.manifest, "item", { id: "1" }, { allowLoopbackHttp: true }),
+      ).toBe("http://127.0.0.1:4100/items/1");
+    }
+
+    // Normalizes -0 to +0 for launcherOrder
+    const zeroOrder = validateConsoleAppManifest(sampleManifest({ launcherOrder: -0 }));
+    expect(zeroOrder.ok).toBe(true);
+    if (zeroOrder.ok) {
+      expect(Object.is(zeroOrder.manifest.launcherOrder, 0)).toBe(true);
+    }
+
+    // Manifest rejects invalid launcherOrder, reserved prototype keys/params, and malformed deepLinks
+    expect(validateConsoleAppManifest(sampleManifest({ launcherOrder: -1 })).ok).toBe(false);
+    expect(validateConsoleAppManifest(sampleManifest({ launcherOrder: 1000 })).ok).toBe(false);
+    expect(validateConsoleAppManifest(sampleManifest({ launcherOrder: 1.5 })).ok).toBe(false);
+    expect(
+      validateConsoleAppManifest(sampleManifest({ deepLinks: { constructor: "/x" } })).ok,
+    ).toBe(false);
+    expect(validateConsoleAppManifest(sampleManifest({ deepLinks: { prototype: "/y" } })).ok).toBe(
+      false,
+    );
+    expect(
+      validateConsoleAppManifest(sampleManifest({ deepLinks: { item: "/a/{toString}" } })).ok,
+    ).toBe(false);
+    expect(
+      validateConsoleAppManifest(sampleManifest({ deepLinks: { bad: "/../escape" } })).ok,
+    ).toBe(false);
+    expect(
+      validateConsoleAppManifest(sampleManifest({ deepLinks: { dup: "/a/{id}/b/{id}" } })).ok,
+    ).toBe(false);
+    expect(validateConsoleAppManifest(sampleManifest({ deepLinks: { q: "/a?b=c" } })).ok).toBe(
+      false,
+    );
+    expect(
+      validateConsoleAppManifest(sampleManifest({ deepLinks: { trail: "/tickets/" } })).ok,
+    ).toBe(false);
   });
 });

@@ -5,6 +5,21 @@ export const CONSOLE_APP_SCHEMA_ID = "archway.console-app.v1" as const;
 export const APP_SLUG_RE = /^[a-z][a-z0-9_-]{1,63}$/;
 const CONFIG_SCHEMA_RE = /^archway\.[a-z][a-z0-9_-]{1,47}\.config\.v[1-9]\d*$/;
 const ROUTE_PATH_RE = /^\/[A-Za-z0-9._~/-]{0,127}$/;
+const DEEP_LINK_KEY_RE = /^[a-z][a-z0-9_-]{0,47}$/;
+const DEEP_LINK_STATIC_SEG_RE = /^[A-Za-z0-9._~-]{1,64}$/;
+const DEEP_LINK_PARAM_SEG_RE = /^\{([A-Za-z][A-Za-z0-9_]{0,31})\}$/;
+const DEEP_LINK_PARAM_VAL_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const RESERVED_PROTO_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "toString",
+  "valueOf",
+  "hasOwnProperty",
+  "isPrototypeOf",
+  "propertyIsEnumerable",
+  "toLocaleString",
+]);
 const LOCAL_ROLE_RE = /^[a-z][a-z0-9_:-]{0,63}$/;
 const STORE_SCOPE_PREFIX = "store:";
 const STORE_SCOPE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -81,10 +96,12 @@ export interface ConsoleAppManifest {
   readonly displayName: string;
   readonly category: ConsoleAppCategory;
   readonly tier: ConsoleAppTier;
+  readonly launcherOrder?: number | undefined;
   readonly storeScope: ConsoleStoreScope;
   readonly surfaces: ConsoleAppSurfaces;
   readonly auth: ConsoleAppAuthContract;
   readonly config?: ConsoleAppConfigContract | undefined;
+  readonly deepLinks?: Readonly<Record<string, string>> | undefined;
   readonly pairedApps?: readonly string[] | undefined;
 }
 
@@ -134,6 +151,64 @@ function rejectExtraKeys(
       });
     }
   }
+}
+
+function validateDeepLinkTemplate(
+  value: unknown,
+  path: string,
+  issues: ConsoleAppValidationIssue[],
+): string | null {
+  if (
+    typeof value !== "string" ||
+    value.length < 1 ||
+    value.length > 160 ||
+    !value.startsWith("/") ||
+    value.includes("//") ||
+    value.includes("?") ||
+    value.includes("#") ||
+    value.includes("\\") ||
+    value.includes("%") ||
+    hasControlChar(value) ||
+    (value.length > 1 && value.endsWith("/"))
+  ) {
+    issues.push({
+      path,
+      message:
+        "Deep link template must be a clean root-relative path with optional {param} segments (e.g. /tickets/{id}).",
+    });
+    return null;
+  }
+  if (value === "/") return value;
+  const segments = value.slice(1).split("/");
+  const seenParams = new Set<string>();
+  for (const seg of segments) {
+    if (seg === "." || seg === "..") {
+      issues.push({ path, message: "Deep link template cannot contain dot-segments." });
+      return null;
+    }
+    const paramMatch = DEEP_LINK_PARAM_SEG_RE.exec(seg);
+    if (paramMatch) {
+      const paramName = paramMatch[1]!;
+      if (RESERVED_PROTO_KEYS.has(paramName)) {
+        issues.push({ path, message: `Reserved deep link parameter name "{${paramName}}".` });
+        return null;
+      }
+      if (seenParams.has(paramName)) {
+        issues.push({ path, message: `Duplicate deep link parameter "{${paramName}}".` });
+        return null;
+      }
+      seenParams.add(paramName);
+      continue;
+    }
+    if (!DEEP_LINK_STATIC_SEG_RE.test(seg)) {
+      issues.push({
+        path,
+        message: `Invalid deep link path segment "${seg}".`,
+      });
+      return null;
+    }
+  }
+  return value;
 }
 
 function validateRoutePath(
@@ -201,10 +276,12 @@ export function validateConsoleAppManifest(
       "displayName",
       "category",
       "tier",
+      "launcherOrder",
       "storeScope",
       "surfaces",
       "auth",
       "config",
+      "deepLinks",
       "pairedApps",
     ]),
     "",
@@ -243,6 +320,24 @@ export function validateConsoleAppManifest(
   const tier = input["tier"];
   if (tier !== 1 && tier !== 2 && tier !== 3) {
     issues.push({ path: "tier", message: "tier must be 1, 2, or 3." });
+  }
+
+  let launcherOrder: number | undefined;
+  if (input["launcherOrder"] !== undefined) {
+    const rawOrder = input["launcherOrder"];
+    if (
+      typeof rawOrder !== "number" ||
+      !Number.isSafeInteger(rawOrder) ||
+      rawOrder < 0 ||
+      rawOrder > 999
+    ) {
+      issues.push({
+        path: "launcherOrder",
+        message: "launcherOrder must be an integer between 0 and 999.",
+      });
+    } else {
+      launcherOrder = rawOrder === 0 ? 0 : rawOrder;
+    }
   }
 
   const storeScope = typeof input["storeScope"] === "string" ? input["storeScope"] : "";
@@ -456,6 +551,35 @@ export function validateConsoleAppManifest(
     }
   }
 
+  let deepLinks: Readonly<Record<string, string>> | undefined;
+  if (input["deepLinks"] !== undefined) {
+    const rawLinks = input["deepLinks"];
+    if (!isPlainRecord(rawLinks)) {
+      issues.push({ path: "deepLinks", message: "deepLinks must be an object." });
+    } else {
+      const entries = Object.entries(rawLinks);
+      if (entries.length > 32) {
+        issues.push({ path: "deepLinks", message: "deepLinks cannot exceed 32 entries." });
+      } else {
+        const out: Record<string, string> = {};
+        for (const [k, v] of entries) {
+          if (!DEEP_LINK_KEY_RE.test(k) || RESERVED_PROTO_KEYS.has(k)) {
+            issues.push({
+              path: `deepLinks.${k}`,
+              message: "Deep link key must match /^[a-z][a-z0-9_-]{0,47}$/ and cannot be reserved.",
+            });
+            continue;
+          }
+          const validatedTemplate = validateDeepLinkTemplate(v, `deepLinks.${k}`, issues);
+          if (validatedTemplate !== null) {
+            out[k] = validatedTemplate;
+          }
+        }
+        deepLinks = Object.freeze(out);
+      }
+    }
+  }
+
   let pairedApps: readonly string[] | undefined;
   if (input["pairedApps"] !== undefined) {
     if (!Array.isArray(input["pairedApps"]) || input["pairedApps"].length > 16) {
@@ -496,10 +620,12 @@ export function validateConsoleAppManifest(
       displayName: rawDisplayName,
       category: category as ConsoleAppCategory,
       tier: tier as ConsoleAppTier,
+      ...(launcherOrder !== undefined ? { launcherOrder } : {}),
       storeScope: storeScope as ConsoleStoreScope,
       surfaces,
       auth,
       ...(config !== undefined ? { config } : {}),
+      ...(deepLinks !== undefined ? { deepLinks } : {}),
       ...(pairedApps !== undefined ? { pairedApps } : {}),
     }),
   };
@@ -565,7 +691,13 @@ export function createPinnedAppRegistry(
     ordered.push(manifest);
   }
 
-  const frozenList = Object.freeze(ordered);
+  const orderedSorted = ordered.toSorted((a, b) => {
+    const orderA = a.launcherOrder ?? 500;
+    const orderB = b.launcherOrder ?? 500;
+    if (orderA !== orderB) return orderA - orderB;
+    return a.appSlug < b.appSlug ? -1 : a.appSlug > b.appSlug ? 1 : 0;
+  });
+  const frozenList = Object.freeze(orderedSorted);
   return Object.freeze({
     list: () => frozenList,
     getBySlug: (slug: string) => bySlug.get(slug),
@@ -577,6 +709,94 @@ export function createPinnedAppRegistry(
     },
     hasSlug: (slug: string) => bySlug.has(slug),
   });
+}
+
+/**
+ * Resolves a declared manifest `deepLinks` entry into a canonical, traversal-safe Studio URL.
+ * Rejects unknown link keys, missing or extraneous template parameters, dot-segments, and
+ * unsafe parameter characters fail-closed.
+ */
+export function resolveAppDeepLink(
+  manifest: ConsoleAppManifest,
+  linkKey: string,
+  params: Readonly<Record<string, string>> = {},
+  options: ValidateManifestOptions = {},
+): string {
+  if (!isPlainRecord(manifest)) {
+    throw new Error("Manifest must be a plain object.");
+  }
+  if (!isPlainRecord(params)) {
+    throw new Error("Deep link params must be a plain object.");
+  }
+  const slug = typeof manifest.appSlug === "string" ? manifest.appSlug : "unknown";
+  const links = manifest.deepLinks;
+  if (
+    typeof linkKey !== "string" ||
+    !DEEP_LINK_KEY_RE.test(linkKey) ||
+    RESERVED_PROTO_KEYS.has(linkKey) ||
+    !isPlainRecord(links) ||
+    !Object.prototype.hasOwnProperty.call(links, linkKey)
+  ) {
+    throw new Error(`Unknown deep link "${linkKey}" for app "${slug}".`);
+  }
+  const template = links[linkKey];
+  const templateIssues: ConsoleAppValidationIssue[] = [];
+  if (validateDeepLinkTemplate(template, "deepLink", templateIssues) === null || !template) {
+    throw new Error(`Invalid deep link template for "${linkKey}".`);
+  }
+  const rawStudioUrl = isPlainRecord(manifest.surfaces)
+    ? manifest.surfaces["studioUrl"]
+    : undefined;
+  const parsedStudio =
+    typeof rawStudioUrl === "string"
+      ? parseStrictCanonicalHttpsUrl(rawStudioUrl, {
+          maxLength: 512,
+          allowLoopbackHttp: options.allowLoopbackHttp === true,
+        })
+      : null;
+  if (!parsedStudio) {
+    throw new Error(`Invalid studioUrl on manifest "${slug}".`);
+  }
+  const trimmedStudioPath = parsedStudio.pathname.replace(/\/+$/, "");
+  const studioBase = trimmedStudioPath
+    ? `${parsedStudio.origin}${trimmedStudioPath}`
+    : parsedStudio.origin;
+  if (template === "/") {
+    if (Object.keys(params).length > 0) {
+      throw new Error(`Unexpected deep link parameters for "${linkKey}".`);
+    }
+    return studioBase;
+  }
+  const requiredParams = new Set<string>();
+  const resolvedSegments: string[] = [];
+  for (const seg of template.slice(1).split("/")) {
+    const paramMatch = DEEP_LINK_PARAM_SEG_RE.exec(seg);
+    if (!paramMatch) {
+      resolvedSegments.push(seg);
+      continue;
+    }
+    const name = paramMatch[1]!;
+    requiredParams.add(name);
+    if (!Object.prototype.hasOwnProperty.call(params, name)) {
+      throw new Error(`Missing deep link parameter "${name}" for "${linkKey}".`);
+    }
+    const val = params[name];
+    if (
+      typeof val !== "string" ||
+      !DEEP_LINK_PARAM_VAL_RE.test(val) ||
+      val === "." ||
+      val === ".."
+    ) {
+      throw new Error(`Invalid deep link parameter value for "${name}".`);
+    }
+    resolvedSegments.push(encodeURIComponent(val));
+  }
+  for (const provided of Object.keys(params)) {
+    if (!requiredParams.has(provided)) {
+      throw new Error(`Unexpected deep link parameter "${provided}" for "${linkKey}".`);
+    }
+  }
+  return `${studioBase}/${resolvedSegments.join("/")}`;
 }
 
 /**
