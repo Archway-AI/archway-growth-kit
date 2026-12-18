@@ -1,0 +1,77 @@
+{
+  "name": "@archwayai/console-kit",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "author": "Archway AI",
+  "description": "Zero-dependency Archway Console App Plug-In Standard (archway.console-app.v1): manifest validation, hardened RS256 OIDC JWKS verification with DNS-pinned SSRF protection, single-store tenant binding, canonical S2S HMAC auth, and HTTP hygiene",
+  "keywords": [
+    "archway",
+    "console",
+    "oidc",
+    "jwks",
+    "ssrf",
+    "hmac",
+    "manifest",
+    "multi-tenant"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./manifest": {
+      "types": "./dist/manifest.d.ts",
+      "import": "./dist/manifest.js"
+    },
+    "./oidc": {
+      "types": "./dist/oidc.d.ts",
+      "import": "./dist/oidc.js"
+    },
+    "./s2s": {
+      "types": "./dist/s2s.d.ts",
+      "import": "./dist/s2s.js"
+    },
+    "./http": {
+      "types": "./dist/http.d.ts",
+      "import": "./dist/http.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Archway-AI/archway-growth-kit.git",
+    "directory": "packages/console-kit"
+  },
+  "bugs": {
+    "url": "https://github.com/Archway-AI/archway-growth-kit/issues"
+  },
+  "homepage": "https://github.com/Archway-AI/archway-growth-kit/tree/main/packages/console-kit#readme",
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5"
+  }
+}
