@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -41,6 +41,38 @@ const PACKAGES = [
       "dist/token-broker/index.js",
       "dist/machine/index.js",
       "dist/testing/index.js",
+    ],
+  },
+  {
+    dir: "packages/config-kit",
+    name: "@archwayai/config-kit",
+    requiredFiles: [
+      "package/LICENSE",
+      "package/NOTICE",
+      "package/README.md",
+      "package/package.json",
+      "package/dist/index.js",
+      "package/dist/index.d.ts",
+      "package/dist/internal.js",
+      "package/dist/internal.d.ts",
+      "package/dist/envelope.js",
+      "package/dist/envelope.d.ts",
+      "package/dist/secrets.js",
+      "package/dist/secrets.d.ts",
+      "package/dist/plan.js",
+      "package/dist/plan.d.ts",
+      "package/dist/agent-pack.js",
+      "package/dist/agent-pack.d.ts",
+      "package/dist/cli.js",
+      "package/dist/cli.d.ts",
+    ],
+    smokeImports: [
+      "dist/index.js",
+      "dist/envelope.js",
+      "dist/secrets.js",
+      "dist/plan.js",
+      "dist/agent-pack.js",
+      "dist/cli.js",
     ],
   },
   {
@@ -140,8 +172,14 @@ try {
       }
     }
 
+    const hasRuntimeDeps = Object.keys(packedPkg.dependencies ?? {}).length > 0;
+    const pkgNodeModules = join(pkgDir, "node_modules");
+    if (hasRuntimeDeps && existsSync(pkgNodeModules)) {
+      symlinkSync(pkgNodeModules, join(extractDir, "package", "node_modules"));
+    }
+
     for (const rel of pkg.smokeImports) {
-      const mod = await import(pathToFileURL(join(pkgDir, rel)).href);
+      const mod = await import(pathToFileURL(join(extractDir, "package", rel)).href);
       if (Object.keys(mod).length === 0) {
         throw new Error(`${pkg.name}: smoke import ${rel} had no runtime exports`);
       }
