@@ -1,0 +1,37 @@
+{
+  "schema": "archway.pixel.config.v1",
+  "schema_version": "1",
+  "content_sha256": "6f67713665445d7c22e52daf7ada42dda7688bbdcbdb008d6858ea618c6b03ce",
+  "resources": {
+    "cmp": {
+      "banner": {
+        "enabled": true,
+        "theme": {
+          "accent": "#114d48",
+          "surface": "#ffffff",
+          "text": "#18181b"
+        }
+      },
+      "cookie": {
+        "domain": ".northwind-goods.example",
+        "maxAgeDays": 180,
+        "name": "_archway_consent"
+      },
+      "enabled": true,
+      "policyRevision": "2026-12-v1",
+      "shop": "northwind-goods.myshopify.com",
+      "tenant": "northwind-goods"
+    },
+    "pixel": {
+      "batchSize": 20,
+      "collector": "https://shop.northwind-goods.example/api/collect",
+      "cookieDomain": ".northwind-goods.example",
+      "debug": false,
+      "environment": "production",
+      "tenantId": "northwind-goods",
+      "token": {
+        "$secretRef": "env:NORTHWIND_PIXEL_TOKEN"
+      }
+    }
+  }
+}

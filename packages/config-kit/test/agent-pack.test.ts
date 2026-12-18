@@ -543,4 +543,130 @@ describe("agent pack manifest builder & verifier", () => {
       }),
     ).toThrow(/INVALID_MANIFEST/);
   });
+
+  it("supports compat: 'estate-v1' across all shipped Estate v1 manifest dialects while remaining fail-closed", () => {
+    const content = Buffer.from("# Agent pack guide\n", "utf8");
+    const contentSha = sha256Hex(content);
+
+    // Dialect 1: archway.agent-pack.v1 without version field (subscriptions/campaigns/reviews/connect)
+    const d1 = createTempPackDir();
+    writeFileSync(join(d1, "AGENTS.md"), content);
+    writeFileSync(
+      join(d1, "archway.manifest.json"),
+      JSON.stringify({
+        schema: "archway.agent-pack.v1",
+        service: "archway-subscriptions",
+        config_schema: "archway.subscriptions.config.v1",
+        no_symlinks: true,
+        files: {
+          "AGENTS.md": { bytes: content.byteLength, sha256: contentSha },
+        },
+      }),
+    );
+    expect(verifyAgentPackManifest(d1).ok).toBe(false);
+    const d1Compat = verifyAgentPackManifest(d1, {
+      compat: "estate-v1",
+      expectedConfigSchema: "archway.subscriptions.config.v1",
+    });
+    expect(d1Compat.ok).toBe(true);
+    expect(d1Compat.manifest?.service).toBe("archway-subscriptions");
+    expect(d1Compat.manifest?.version).toBe("1");
+
+    // Dialect 2: archway.agent_pack.v1 with string sha256:<hex> entries (pixel)
+    const d2 = createTempPackDir();
+    writeFileSync(join(d2, "AGENTS.md"), content);
+    writeFileSync(
+      join(d2, "archway.manifest.json"),
+      JSON.stringify({
+        schema: "archway.agent_pack.v1",
+        package: "@archwayai/pixel-config",
+        package_version: "0.1.0",
+        config_schema: "archway.pixel.config.v1",
+        files: {
+          "AGENTS.md": `sha256:${contentSha}`,
+        },
+      }),
+    );
+    const d2Compat = verifyAgentPackManifest(d2, {
+      compat: "estate-v1",
+      expectedConfigSchema: "archway.pixel.config.v1",
+    });
+    expect(d2Compat.ok).toBe(true);
+    expect(d2Compat.manifest?.service).toBe("@archwayai/pixel-config");
+    expect(d2Compat.manifest?.files["AGENTS.md"]).toEqual({
+      bytes: content.byteLength,
+      sha256: contentSha,
+    });
+
+    // Dialect 3: archway.agent_pack.v1 with { bytes, sha256: "sha256:<hex>" } entries (connections)
+    const d3 = createTempPackDir();
+    writeFileSync(join(d3, "AGENTS.md"), content);
+    writeFileSync(
+      join(d3, "archway.manifest.json"),
+      JSON.stringify({
+        schema: "archway.agent_pack.v1",
+        package: "@archwayai/connections-mcp",
+        package_version: "0.2.0",
+        config_schema: "archway.connections.config.v1",
+        files: {
+          "AGENTS.md": { bytes: content.byteLength, sha256: `sha256:${contentSha}` },
+        },
+      }),
+    );
+    const d3Compat = verifyAgentPackManifest(d3, {
+      compat: "estate-v1",
+      expectedConfigSchema: "archway.connections.config.v1",
+    });
+    expect(d3Compat.ok).toBe(true);
+
+    // Tampering, symlinks, conflicting service/package, and undeclared files still fail closed in estate-v1 mode
+    writeFileSync(join(d2, "AGENTS.md"), "tampered\n", "utf8");
+    expect(verifyAgentPackManifest(d2, { compat: "estate-v1" }).ok).toBe(false);
+
+    symlinkSync(join(d3, "AGENTS.md"), join(d3, "evil-link.md"));
+    const symCheck = verifyAgentPackManifest(d3, { compat: "estate-v1" });
+    expect(symCheck.ok).toBe(false);
+    expect(symCheck.findings).toContainEqual(
+      expect.objectContaining({ code: "SYMLINK_FORBIDDEN" }),
+    );
+
+    // P2-1: conflicting version vs package_version and non-string package_version fail closed
+    const d4 = createTempPackDir();
+    writeFileSync(join(d4, "AGENTS.md"), content);
+    writeFileSync(
+      join(d4, "archway.manifest.json"),
+      JSON.stringify({
+        schema: "archway.agent_pack.v1",
+        service: "archway-demo",
+        config_schema: "archway.demo.config.v1",
+        version: "1.0.0",
+        package_version: "2.0.0",
+        files: { "AGENTS.md": `sha256:${contentSha}` },
+      }),
+    );
+    const conflictingVer = verifyAgentPackManifest(d4, { compat: "estate-v1" });
+    expect(conflictingVer.ok).toBe(false);
+    expect(conflictingVer.findings).toContainEqual(
+      expect.objectContaining({ code: "INVALID_MANIFEST", path: "archway.manifest.json.version" }),
+    );
+
+    writeFileSync(
+      join(d4, "archway.manifest.json"),
+      JSON.stringify({
+        schema: "archway.agent_pack.v1",
+        service: "archway-demo",
+        config_schema: "archway.demo.config.v1",
+        package_version: 123,
+        files: { "AGENTS.md": `sha256:${contentSha}` },
+      }),
+    );
+    const badPkgVer = verifyAgentPackManifest(d4, { compat: "estate-v1" });
+    expect(badPkgVer.ok).toBe(false);
+    expect(badPkgVer.findings).toContainEqual(
+      expect.objectContaining({
+        code: "INVALID_MANIFEST",
+        path: "archway.manifest.json.package_version",
+      }),
+    );
+  });
 });

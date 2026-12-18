@@ -1,8 +1,14 @@
 # Changelog
 
-All notable changes to `@archwayai/host-kit`, `@archwayai/workflow-kit`, and `@archwayai/sender-port` are documented here.
+All notable changes to `@archwayai/host-kit`, `@archwayai/config-kit`, `@archwayai/workflow-kit`, and `@archwayai/sender-port` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and all packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- `@archwayai/config-kit`: added zero-dependency multi-app Brand Stack orchestrator (`@archwayai/config-kit/stack`, `archway.stack.v1`) and injectable CLI (`@archwayai/config-kit/stack-cli`, `archway-stack` bin) supporting `validate`, `export`, `diff`, `drift`, `apply`, and `pack verify` across `rest_v1`, `connect_rpc_v1`, and `local_file_v1` adapters with `none`, `bearer`, `reviews_s2s_hmac`, and `connect_hmac_v1` auth signers, declarative cross-app checks (`equals`, `present`, `subset_of`, `host_consistent`), deterministic `stack_plan_hash` fencing, per-app derived idempotency keys (`<key>:<app>`), fail-stop apply with rollback snapshot collection, opt-in `compat: "estate-v1"` agent-pack manifest verification, and a 7-app clean-room example under `examples/brand-stack/`.
 
 ## [0.2.0] - 2026-12-17 (`@archwayai/sender-port`)
 

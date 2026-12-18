@@ -1,0 +1,30 @@
+{
+  "schema": "archway.campaigns.config.v1",
+  "schema_version": "1",
+  "content_sha256": "0dafb2c3d692039205e724adee42c2207ceb7977eafd468774f2e68e800d2c53",
+  "resources": {
+    "providers": [
+      {
+        "channel": "email",
+        "credentialRef": {
+          "$secretRef": "env:NORTHWIND_AWS_SES_CREDENTIAL"
+        },
+        "isActive": true,
+        "mode": "sandbox",
+        "provider": "ses_tenant"
+      }
+    ],
+    "senderDomains": [
+      {
+        "domain": "mail.northwind-goods.example",
+        "physicalPostalAddress": "Northwind Goods, 500 Congress Ave, Austin, TX 78701"
+      }
+    ],
+    "tenantKey": "northwind-goods:prod",
+    "testSendSettings": {
+      "allowEveTestSend": true,
+      "allowedDomains": ["northwind-goods.example"],
+      "maxPerHour": 30
+    }
+  }
+}

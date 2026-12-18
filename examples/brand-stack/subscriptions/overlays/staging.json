@@ -1,0 +1,17 @@
+{
+  "resources": {
+    "storePolicy": {
+      "chargeHourLocal": 10
+    },
+    "campaignsBridges": [
+      {
+        "targetKind": "archway_campaigns",
+        "enabled": true,
+        "endpointUrl": "https://staging-campaigns.northwind-goods.example/intake",
+        "secretRef": {
+          "$secretRef": "connect:archway_campaigns:staging"
+        }
+      }
+    ]
+  }
+}

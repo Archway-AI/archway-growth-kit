@@ -1,0 +1,177 @@
+{
+  "schema": "archway.stack.v1",
+  "schema_version": "1",
+  "brand": "northwind-goods",
+  "default_environment": "staging",
+  "apply_order": [
+    "connect",
+    "pixel",
+    "connections",
+    "subscriptions",
+    "campaigns",
+    "reviews",
+    "content"
+  ],
+  "apps": {
+    "connect": {
+      "schema": "archway.connect.config.v1",
+      "adapter": "connect_rpc_v1",
+      "config": "connect/config.json",
+      "overlays": {
+        "staging": "connect/overlays/staging.json"
+      },
+      "target": {
+        "base_url_env": "NORTHWIND_CONNECT_URL",
+        "path_prefix": "/api/admin/connect/config",
+        "auth": {
+          "type": "connect_hmac_v1",
+          "secret_env": "NORTHWIND_CONNECT_ADMIN_SECRET",
+          "tenant_env": "NORTHWIND_CONNECT_TENANT_ID",
+          "profile_env": "NORTHWIND_CONNECT_PROFILE",
+          "org_env": "NORTHWIND_CONNECT_ORG_ID",
+          "actor_env": "NORTHWIND_CONNECT_ACTOR_ID"
+        }
+      }
+    },
+    "pixel": {
+      "schema": "archway.pixel.config.v1",
+      "adapter": "rest_v1",
+      "config": "pixel/config.json",
+      "overlays": {
+        "staging": "pixel/overlays/staging.json"
+      },
+      "target": {
+        "base_url_env": "NORTHWIND_PIXEL_URL",
+        "auth": {
+          "type": "none"
+        }
+      }
+    },
+    "connections": {
+      "schema": "archway.connections.config.v1",
+      "adapter": "rest_v1",
+      "config": "connections/config.json",
+      "overlays": {
+        "staging": "connections/overlays/staging.json"
+      },
+      "target": {
+        "base_url_env": "NORTHWIND_CONNECTIONS_URL",
+        "workspace_header": "X-Archway-Workspace",
+        "workspace_env": "NORTHWIND_CONNECTIONS_WORKSPACE",
+        "auth": {
+          "type": "bearer",
+          "token_env": "NORTHWIND_CONNECTIONS_ADMIN_KEY"
+        }
+      }
+    },
+    "subscriptions": {
+      "schema": "archway.subscriptions.config.v1",
+      "adapter": "rest_v1",
+      "config": "subscriptions/config.json",
+      "overlays": {
+        "staging": "subscriptions/overlays/staging.json"
+      },
+      "target": {
+        "base_url_env": "NORTHWIND_SUBSCRIPTIONS_URL",
+        "auth": {
+          "type": "bearer",
+          "token_env": "NORTHWIND_SUBSCRIPTIONS_API_KEY"
+        }
+      }
+    },
+    "campaigns": {
+      "schema": "archway.campaigns.config.v1",
+      "adapter": "rest_v1",
+      "config": "campaigns/config.json",
+      "overlays": {
+        "staging": "campaigns/overlays/staging.json"
+      },
+      "target": {
+        "base_url_env": "NORTHWIND_CAMPAIGNS_URL",
+        "workspace_header": "X-Archway-Workspace-Id",
+        "workspace_env": "NORTHWIND_CAMPAIGNS_WORKSPACE_ID",
+        "auth": {
+          "type": "bearer",
+          "token_env": "NORTHWIND_CAMPAIGNS_ADMIN_KEY"
+        }
+      }
+    },
+    "reviews": {
+      "schema": "archway.reviews.config.v1",
+      "adapter": "rest_v1",
+      "config": "reviews/config.json",
+      "overlays": {
+        "staging": "reviews/overlays/staging.json"
+      },
+      "target": {
+        "base_url_env": "NORTHWIND_REVIEWS_URL",
+        "auth": {
+          "type": "reviews_s2s_hmac",
+          "secret_env": "NORTHWIND_REVIEWS_HMAC_SECRET",
+          "tenant_env": "NORTHWIND_REVIEWS_TENANT_ID",
+          "actor_env": "NORTHWIND_REVIEWS_ACTOR_ID",
+          "role": "lead",
+          "actor_kind": "person"
+        }
+      }
+    },
+    "content": {
+      "schema": "archway.content.config.v1",
+      "adapter": "local_file_v1",
+      "config": "content/config.json",
+      "overlays": {
+        "staging": "content/overlays/staging.json"
+      },
+      "current_state": "content/.effective.state.json"
+    }
+  },
+  "cross_checks": [
+    {
+      "id": "brand-shop-domain-consistent",
+      "description": "Pixel CMP and Reviews host bindings target the exact same merchant shop domain",
+      "rule": "host_consistent",
+      "expected": "northwind-goods.myshopify.com",
+      "targets": [
+        { "app": "pixel", "path": "resources.cmp.shop" },
+        { "app": "reviews", "path": "resources.host.shop_domain" }
+      ]
+    },
+    {
+      "id": "brand-accent-color-aligned",
+      "description": "Brand primary accent token matches across Pixel banner, Subscriptions portal, and Content theme",
+      "rule": "equals",
+      "targets": [
+        { "app": "pixel", "path": "resources.cmp.banner.theme.accent" },
+        { "app": "subscriptions", "path": "resources.portalBranding.accentColor" },
+        { "app": "content", "path": "resources.theme.accent" }
+      ]
+    },
+    {
+      "id": "reviews-sender-domain-in-campaigns",
+      "description": "Reviews outbound request sender domain is registered in Campaigns senderDomains",
+      "rule": "subset_of",
+      "from": { "app": "reviews", "path": "resources.request_policy.sender_domain" },
+      "in": { "app": "campaigns", "path": "resources.senderDomains[*].domain" }
+    },
+    {
+      "id": "connect-profile-servers-registered",
+      "description": "Every serverSlug bound in Connect profiles exists in Connect servers",
+      "rule": "subset_of",
+      "from": { "app": "connect", "path": "resources.profiles[*].bindings[*].serverSlug" },
+      "in": { "app": "connect", "path": "resources.servers[*].slug" }
+    },
+    {
+      "id": "brand-required-foundations",
+      "description": "Every Estate app declares its core routing/identity anchor before promotion",
+      "rule": "present",
+      "targets": [
+        { "app": "subscriptions", "path": "resources.storePolicy.ianaTimezone" },
+        { "app": "pixel", "path": "resources.pixel.collector" },
+        { "app": "connections", "path": "resources.linkDomain.customDomain" },
+        { "app": "campaigns", "path": "resources.tenantKey" },
+        { "app": "reviews", "path": "resources.publish_policy.decision_sla_hours" },
+        { "app": "content", "path": "resources.site.base_url" }
+      ]
+    }
+  ]
+}

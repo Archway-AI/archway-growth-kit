@@ -4,14 +4,27 @@ Zero-runtime-dependency Apache-2.0 primitives for the Archway Estate Config-as-C
 
 ## Parts
 
-| Import                             | What it holds                                                                                                                                                                                                         |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@archwayai/config-kit`            | Full re-export of all five modules below.                                                                                                                                                                             |
-| `@archwayai/config-kit/envelope`   | Deterministic canonical JSON (`canonicalizeJsonValue`, `canonicalJsonStringify`), SHA-256 content hashing, `buildConfigEnvelope`, `verifyConfigEnvelope`, `computePlanHash`, and prototype-safe `mergeConfigOverlay`. |
-| `@archwayai/config-kit/secrets`    | `$secretRef` validation (`SECRET_REF_SCHEMES`, `isSecretRefObject`, `validateSecretRef`) and recursive plaintext secret scanning (`scanForRawSecrets`, `assertNoRawSecrets`).                                         |
-| `@archwayai/config-kit/plan`       | Shared diff, risk, and apply receipt contracts (`ConfigDiffOperation`, `ConfigRiskSummary`, `ConfigDiffPlan`, `ConfigApplyReceipt`), `buildConfigDiffPlan`, and `computeRequestFingerprint`.                          |
-| `@archwayai/config-kit/agent-pack` | Mechanical default-deny `permissions.json` + `mcp.json` auditing (`auditPermissionsPolicy`), checksum-pinned pack verification (`verifyAgentPackManifest`), and `buildAgentPackManifest`.                             |
-| `@archwayai/config-kit/cli`        | Agent-native CLI exit codes (`CLI_EXIT_CODES`), version/error JSON envelopes (`formatVersionEnvelope`, `formatErrorEnvelope`), and dry-run-safe local invocation logging (`writeCliInvocationLog`).                   |
+| Import                             | What it holds                                                                                                                                                                                                                    |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@archwayai/config-kit`            | Full re-export of all seven modules below.                                                                                                                                                                                       |
+| `@archwayai/config-kit/envelope`   | Deterministic canonical JSON (`canonicalizeJsonValue`, `canonicalJsonStringify`), SHA-256 content hashing, `buildConfigEnvelope`, `verifyConfigEnvelope`, `computePlanHash`, and prototype-safe `mergeConfigOverlay`.            |
+| `@archwayai/config-kit/secrets`    | `$secretRef` validation (`SECRET_REF_SCHEMES`, `isSecretRefObject`, `validateSecretRef`) and recursive plaintext secret scanning (`scanForRawSecrets`, `assertNoRawSecrets`).                                                    |
+| `@archwayai/config-kit/plan`       | Shared diff, risk, and apply receipt contracts (`ConfigDiffOperation`, `ConfigRiskSummary`, `ConfigDiffPlan`, `ConfigApplyReceipt`), `buildConfigDiffPlan`, and `computeRequestFingerprint`.                                     |
+| `@archwayai/config-kit/agent-pack` | Mechanical default-deny `permissions.json` + `mcp.json` auditing (`auditPermissionsPolicy`), checksum-pinned pack verification (`verifyAgentPackManifest`, including `compat: "estate-v1"`), and `buildAgentPackManifest`.       |
+| `@archwayai/config-kit/cli`        | Agent-native CLI exit codes (`CLI_EXIT_CODES`), version/error JSON envelopes (`formatVersionEnvelope`, `formatErrorEnvelope`), and dry-run-safe local invocation logging (`writeCliInvocationLog`).                              |
+| `@archwayai/config-kit/stack`      | Zero-coupling multi-app brand stack orchestrator (`archway.stack.v1`): `loadBrandStack`, `evaluateStackCrossChecks`, `validateBrandStack`, `exportBrandStack`, `diffBrandStack`, `applyBrandStack`, and `verifyBrandStackPacks`. |
+| `@archwayai/config-kit/stack-cli`  | Injectable `runStackCli` runner powering the `archway-stack` CLI binary (`validate`, `export`, `diff`, `drift`, `apply`, `pack verify`).                                                                                         |
+
+## Brand stack CLI (`archway-stack`)
+
+Manage an entire multi-app brand Git repository (`archway.stack.json`, see [`examples/brand-stack`](../../examples/brand-stack/README.md)) without coupling any app runtimes:
+
+```bash
+archway-stack validate examples/brand-stack/archway.stack.json --env staging --json
+archway-stack diff examples/brand-stack/archway.stack.json --env staging --json
+ARCHWAY_STACK_ALLOW_MUTATIONS=1 archway-stack apply examples/brand-stack/archway.stack.json \
+  --env staging --confirm --stack-plan-hash <sha256:...> --idempotency-key deploy-2026-12-18 --json
+```
 
 ## Example
 

@@ -1,0 +1,34 @@
+{
+  "schema": "archway.subscriptions.config.v1",
+  "schema_version": "1",
+  "content_sha256": "ecf149bb731a704ddf9619c370cf1d15e163b731d93814c06e85b218710ede98",
+  "resources": {
+    "campaignsBridges": [
+      {
+        "enabled": true,
+        "endpointUrl": "https://campaigns.northwind-goods.example/intake",
+        "secretRef": {
+          "$secretRef": "connect:archway_campaigns:prod"
+        },
+        "targetKind": "archway_campaigns"
+      }
+    ],
+    "portalBranding": {
+      "accentColor": "#114d48",
+      "brandName": "Northwind Goods",
+      "supportEmail": "support@northwind-goods.example"
+    },
+    "portalPermissions": {
+      "allowCancel": true,
+      "allowPause": true,
+      "allowSkip": true,
+      "maxConsecutiveSkips": 3
+    },
+    "storePolicy": {
+      "chargeHourLocal": 9,
+      "combineSameDayOrders": true,
+      "ianaTimezone": "America/Chicago",
+      "outOfStockPolicy": "skip_cycle"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "resources": {
+    "pixel": {
+      "debug": true,
+      "environment": "staging",
+      "collector": "https://staging-shop.northwind-goods.example/api/collect"
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "resources": {
+    "servers": [
+      {
+        "slug": "notion",
+        "displayName": "Notion MCP (Staging)",
+        "endpointUrl": "https://mcp.notion.com/mcp",
+        "trustClass": "external_oauth",
+        "authMode": "oauth21_cimd",
+        "scopes": [],
+        "allowedReadTools": ["notion-fetch", "notion-search"],
+        "allowedWriteTools": [],
+        "timeoutMs": 10000,
+        "maxResponseBytes": 524288,
+        "status": "active"
+      },
+      {
+        "slug": "stripe",
+        "displayName": "Stripe Sandbox MCP",
+        "endpointUrl": "https://mcp.stripe.com",
+        "trustClass": "external_oauth",
+        "authMode": "oauth21_dcr",
+        "scopes": [],
+        "allowedReadTools": ["get_balance_summary", "stripe_api_read"],
+        "allowedWriteTools": [],
+        "timeoutMs": 10000,
+        "maxResponseBytes": 524288,
+        "status": "active"
+      }
+    ]
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "schema": "archway.connections.config.v1",
+  "schema_version": "1",
+  "content_sha256": "2321e57604ad34cdebb2a18490d1cac19a1f3af3d548651aa4788dbea87262f4",
+  "resources": {
+    "destinations": [
+      {
+        "config": {
+          "url": "https://hooks.northwind-goods.example/v1/events"
+        },
+        "consentCategory": "analytics",
+        "credentialRef": {
+          "$secretRef": "env:NORTHWIND_ORDERS_WEBHOOK_SECRET"
+        },
+        "enabled": false,
+        "name": "Orders Webhook",
+        "testMode": true,
+        "type": "webhook"
+      }
+    ],
+    "linkDomain": {
+      "brandName": "Northwind Goods",
+      "customDomain": "go.northwind-goods.example",
+      "defaultFallbackUrl": "https://northwind-goods.example/"
+    },
+    "sources": [
+      {
+        "defaultConsentScope": "unknown",
+        "disabled": false,
+        "environment": "production",
+        "kind": "pixel",
+        "name": "Checkout Pixel",
+        "rateLimitPerMinute": 600
+      }
+    ]
+  }
+}

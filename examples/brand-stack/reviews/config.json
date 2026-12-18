@@ -1,0 +1,29 @@
+{
+  "schema": "archway.reviews.config.v1",
+  "schema_version": "1",
+  "content_sha256": "24890820651759f446788f38022555531dca666417b651d9e6b58dbc41ca5ba7",
+  "resources": {
+    "host": {
+      "deployment": "production",
+      "kind": "shopify",
+      "secrets": {
+        "host_client_secret": {
+          "$secretRef": "env:NORTHWIND_REVIEWS_CLIENT_SECRET"
+        }
+      },
+      "shop_domain": "northwind-goods.myshopify.com",
+      "storefront_base_url": "https://northwind-goods.example"
+    },
+    "publish_policy": {
+      "auto_publish_clean": false,
+      "deadline_days": 10,
+      "decision_sla_hours": 36
+    },
+    "request_policy": {
+      "delay_days": 7,
+      "enabled": true,
+      "sender_domain": "mail.northwind-goods.example",
+      "sender_name": "Northwind Goods"
+    }
+  }
+}

@@ -1,17 +1,26 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const PKG_ROOT = fileURLToPath(new URL("../", import.meta.url));
 const SRC = fileURLToPath(new URL("../src/", import.meta.url));
 const TEST = fileURLToPath(new URL("../test/", import.meta.url));
+const BRAND_EXAMPLE = fileURLToPath(new URL("../../../examples/brand-stack/", import.meta.url));
 
-function tsFiles(dir: string): string[] {
+function walkFiles(dir: string, predicate: (path: string) => boolean): string[] {
   return readdirSync(dir).flatMap((name) => {
     const full = join(dir, name);
-    return statSync(full).isDirectory() ? tsFiles(full) : full.endsWith(".ts") ? [full] : [];
+    return statSync(full).isDirectory()
+      ? walkFiles(full, predicate)
+      : predicate(full)
+        ? [full]
+        : [];
   });
+}
+
+function tsFiles(dir: string): string[] {
+  return walkFiles(dir, (full) => full.endsWith(".ts"));
 }
 
 const ALLOWED_NODE_BUILTINS = new Set(["node:crypto", "node:fs", "node:path"]);
@@ -51,7 +60,11 @@ describe("config-kit zero-dependency & clean-room boundaries", () => {
     join(PKG_ROOT, "package.json"),
     join(PKG_ROOT, "NOTICE"),
   ];
-  const allScannedFiles = [...srcFiles, ...tsFiles(TEST), ...packageDocFiles];
+  const exampleFiles = walkFiles(
+    BRAND_EXAMPLE,
+    (full) => full.endsWith(".json") || full.endsWith(".md"),
+  );
+  const allScannedFiles = [...srcFiles, ...tsFiles(TEST), ...packageDocFiles, ...exampleFiles];
 
   it("declares zero runtime dependencies in package.json", () => {
     const pkg = JSON.parse(readFileSync(join(PKG_ROOT, "package.json"), "utf8")) as {
@@ -73,13 +86,16 @@ describe("config-kit zero-dependency & clean-room boundaries", () => {
     }
   });
 
-  it("never reads process.env or calls console.* directly in src/", () => {
+  it("never reads process.env or calls console.* directly in library src/ modules", () => {
     for (const file of srcFiles) {
       const code = readFileSync(file, "utf8")
         .split("\n")
         .filter((line) => !/^\s*(\/\/|\/\*|\*)/.test(line))
         .join("\n");
-      expect(code, `${file} must not access process.env`).not.toMatch(/\bprocess\.env\b/);
+      const isCliBinEntrypoint = basename(file) === "stack-cli-main.ts";
+      if (!isCliBinEntrypoint) {
+        expect(code, `${file} must not access process.env`).not.toMatch(/\bprocess\.env\b/);
+      }
       expect(code, `${file} must not call console.*`).not.toMatch(
         /\bconsole\.(log|info|debug|warn|error)\b/,
       );
