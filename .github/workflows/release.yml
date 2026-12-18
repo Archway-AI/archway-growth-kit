@@ -9,6 +9,7 @@ on:
         options:
           - all
           - host-kit
+          - config-kit
           - sender-port
           - workflow-kit
         default: all
@@ -67,6 +68,9 @@ jobs:
           }
           if [ "$TARGET" = "all" ] || [ "$TARGET" = "host-kit" ]; then
             publish_one packages/host-kit
+          fi
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "config-kit" ]; then
+            publish_one packages/config-kit
           fi
           if [ "$TARGET" = "all" ] || [ "$TARGET" = "sender-port" ]; then
             publish_one packages/sender-port
