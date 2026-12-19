@@ -241,6 +241,21 @@ try {
       `PASS ${pkg.name}@${packedPkg.version} (${entries.length} files, ${pkg.smokeImports.length} ESM imports verified)`,
     );
   }
+
+  const releaseWorkflow = readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8");
+  for (const pkg of PACKAGES) {
+    const slug = pkg.dir.replace(/^packages\//, "");
+    const optionPattern = new RegExp(`^\\s*-\\s+${slug}\\s*$`, "m");
+    const publishPattern = new RegExp(`publish_one\\s+packages/${slug}(?:\\s|$)`);
+    if (!optionPattern.test(releaseWorkflow) || !publishPattern.test(releaseWorkflow)) {
+      throw new Error(
+        `${pkg.name}: missing from .github/workflows/release.yml (expected workflow_dispatch option "${slug}" and "publish_one packages/${slug}")`,
+      );
+    }
+  }
+  console.log(
+    `PASS .github/workflows/release.yml covers all ${PACKAGES.length} workspace packages`,
+  );
 } finally {
   rmSync(workDir, { recursive: true, force: true });
 }
