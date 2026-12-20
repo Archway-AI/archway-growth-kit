@@ -65,6 +65,10 @@
       "types": "./dist/machine/index.d.ts",
       "import": "./dist/machine/index.js"
     },
+    "./shopify-shell": {
+      "types": "./dist/shopify-shell/index.d.ts",
+      "import": "./dist/shopify-shell/index.js"
+    },
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "import": "./dist/testing/index.js"

@@ -11,3 +11,4 @@ export * from "./machine/install.ts";
 export * from "./hosts/index.ts";
 export * from "./oauth/index.ts";
 export * from "./webhooks/index.ts";
+export * from "./shopify-shell/index.ts";
