@@ -1,7 +1,3 @@
-// Modular Shopify App Shell primitives ("Flagship + Wedge" distribution).
-// Keeps base install scopes minimal, gates optional module scopes via Shopify Managed Installs +
-// App Bridge `shopify.scopes.request(...)`, and prevents protected subscription scopes from leaking
-// into the v1 flagship public App Store submission.
 import { AuthScopes } from "@shopify/shopify-api";
 import { missingScopes } from "../hosts/scopes.ts";
 import { err, ok, type Result } from "../result.ts";
