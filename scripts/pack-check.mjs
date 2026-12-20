@@ -26,6 +26,7 @@ const PACKAGES = [
       "package/dist/console-browser/index.js",
       "package/dist/token-broker/index.js",
       "package/dist/machine/index.js",
+      "package/dist/shopify-shell/index.js",
       "package/dist/testing/index.js",
     ],
     smokeImports: [
@@ -40,6 +41,7 @@ const PACKAGES = [
       "dist/console-browser/index.js",
       "dist/token-broker/index.js",
       "dist/machine/index.js",
+      "dist/shopify-shell/index.js",
       "dist/testing/index.js",
     ],
   },
