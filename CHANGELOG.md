@@ -12,6 +12,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `@archwayai/config-kit`: initial zero-dependency Estate Config-as-Code v1 primitives (`@archwayai/config-kit/{envelope,secrets,plan,agent-pack,cli}`): RFC 8785 canonical JSON hashing, portable config envelopes, `$secretRef` guards, deterministic diff/plan/receipt contracts, default-deny permission audits, checksum-pinned `archway.agent-pack.v1` verification, and agent-native CLI envelopes.
 - `@archwayai/config-kit`: added zero-dependency multi-app Brand Stack orchestrator (`@archwayai/config-kit/stack`, `archway.stack.v1`) and injectable CLI (`@archwayai/config-kit/stack-cli`, `archway-stack` bin) supporting `validate`, `export`, `diff`, `drift`, `apply`, and `pack verify` across `rest_v1`, `connect_rpc_v1`, and `local_file_v1` adapters with `none`, `bearer`, `reviews_s2s_hmac`, and `connect_hmac_v1` auth signers, declarative cross-app checks (`equals`, `present`, `subset_of`, `host_consistent`), deterministic `stack_plan_hash` fencing, per-app derived idempotency keys (`<key>:<app>`), fail-stop apply with rollback snapshot collection, opt-in `compat: "estate-v1"` agent-pack manifest verification, and a 7-app clean-room example under `examples/brand-stack/`.
 
+## [0.2.0] - 2026-12-20 (`@archwayai/host-kit`)
+
+### Added
+
+- `@archwayai/host-kit/shopify-shell`: modular Shopify App Shell primitives (`GROWTH_KIT_SHOPIFY_MODULES`, `resolveShopifyAppScopes`, `planModuleActivation`, `resolveShellNavigation`, `renderShopifyAccessScopesToml`) supporting Flagship + Wedge distribution (`flagship_public_v1`, `custom_pilot`, `subscriptions_standalone`, `helpdesk_standalone`), minimal base `scopes` vs dormant `optional_scopes` via Shopify Managed Installs (`use_legacy_install_flow = false`), App Bridge `shopify.scopes.request(...)` runtime scope planning with `AuthScopes` write-implies-read semantics, fail-closed blocking of protected subscription scopes on `flagship_public_v1`, and enabled-module App Bridge navigation filtering.
+- `@archwayai/host-kit/{custody,console-oidc,console-browser,token-broker,testing}`: secret-manager token custody backends (`EncryptedFileSecretManagerBackend`, `HttpSecretManagerBackend`, `InMemorySecretManagerBackend`), `SecretManagerTokenCustody` with ETag + CAS, `CrossProcessTokenRefresher`, standalone Console OIDC JWKS verifier (`RS256`, `ES256`, `EdDSA`), browser WebCrypto `S256` PKCE client, private worker `/internal/token-broker/lease` handler, and `createLoopbackOidcIdp` testing helper.
+
 ## [0.2.0] - 2026-12-17 (`@archwayai/sender-port`)
 
 ### Added
