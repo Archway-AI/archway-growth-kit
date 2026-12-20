@@ -41,7 +41,6 @@ describe("modular Shopify app shell (Flagship + Wedge)", () => {
       "read_products",
       "write_pixels",
     ]);
-    // write_customers covers read_customers; optional_scopes must not duplicate base scopes or imply-covered reads.
     expect(res.value.optionalScopes).toContain("write_customers");
     expect(res.value.optionalScopes).toContain("write_discounts");
     expect(res.value.optionalScopes).toContain("write_metaobjects");
@@ -84,7 +83,6 @@ describe("modular Shopify app shell (Flagship + Wedge)", () => {
   it("plans runtime optional_scopes prompts via AuthScopes write-implies-read semantics", () => {
     const baseGranted = ["read_customer_events", "read_orders", "read_products", "write_pixels"];
 
-    // Analytics reuses base scopes -> immediately ready with zero scope request
     const analytics = planModuleActivation({
       profile: "flagship_public_v1",
       grantedScopes: baseGranted,
@@ -97,7 +95,6 @@ describe("modular Shopify app shell (Flagship + Wedge)", () => {
     expect(analytics.value.scopesToRequest).toEqual([]);
     expect(analytics.value.nextEnabledModules).toEqual(["connections", "analytics"]);
 
-    // Convert requires write_discounts (which implies read_discounts)
     const convert = planModuleActivation({
       profile: "flagship_public_v1",
       grantedScopes: baseGranted,
@@ -110,7 +107,6 @@ describe("modular Shopify app shell (Flagship + Wedge)", () => {
     expect(convert.value.scopesToRequest).toEqual(["write_discounts"]);
     expect(convert.value.nextEnabledModules).toEqual(["connections", "analytics", "convert"]);
 
-    // Once write_discounts is granted, Convert is immediately ready (write_discounts satisfies read_discounts)
     const convertGranted = planModuleActivation({
       profile: "flagship_public_v1",
       grantedScopes: [...baseGranted, "write_discounts"],
@@ -122,7 +118,6 @@ describe("modular Shopify app shell (Flagship + Wedge)", () => {
     expect(convertGranted.value.status).toBe("ready");
     expect(convertGranted.value.scopesToRequest).toEqual([]);
 
-    // Activating subscriptions on flagship_public_v1 fails closed
     const blocked = planModuleActivation({
       profile: "flagship_public_v1",
       grantedScopes: baseGranted,
@@ -144,11 +139,9 @@ describe("modular Shopify app shell (Flagship + Wedge)", () => {
     expect(nav.map((item) => item.slug)).toEqual(["connections", "analytics", "campaigns"]);
     expect(nav.find((item) => item.slug === "connections")?.ready).toBe(true);
     expect(nav.find((item) => item.slug === "analytics")?.ready).toBe(true);
-    // Campaigns enabled in settings, but write_customers not granted yet (or revoked)
     const campaigns = nav.find((item) => item.slug === "campaigns");
     expect(campaigns?.ready).toBe(false);
     expect(campaigns?.missingScopes).toEqual(["write_customers"]);
-    // Disabled modules are completely omitted from the merchant's Shopify Admin nav
     expect(nav.some((item) => item.slug === "reviews" || item.slug === "convert")).toBe(false);
   });
 
