@@ -41,9 +41,11 @@ describe("modular Shopify app shell (Flagship + Wedge)", () => {
       "read_products",
       "write_pixels",
     ]);
+    expect(res.value.optionalScopes).toContain("read_fulfillments");
     expect(res.value.optionalScopes).toContain("write_customers");
     expect(res.value.optionalScopes).toContain("write_discounts");
-    expect(res.value.optionalScopes).toContain("write_metaobjects");
+    expect(res.value.optionalScopes).toContain("write_products");
+    expect(res.value.optionalScopes).not.toContain("write_metaobjects");
     expect(res.value.optionalScopes).not.toContain("read_orders");
     expect(res.value.optionalScopes).not.toContain("write_own_subscription_contracts");
     expect(res.value.modules.map((m) => m.slug)).toEqual([
@@ -157,9 +159,11 @@ describe("modular Shopify app shell (Flagship + Wedge)", () => {
       'scopes = "read_customer_events,read_orders,read_products,write_pixels"',
     );
     expect(toml).toContain("optional_scopes = [");
+    expect(toml).toContain('  "read_fulfillments",');
     expect(toml).toContain('  "write_customers",');
     expect(toml).toContain('  "write_discounts",');
-    expect(toml).toContain('  "write_metaobjects",');
+    expect(toml).toContain('  "write_products",');
+    expect(toml).not.toContain("write_metaobjects");
     expect(toml).not.toContain("write_own_subscription_contracts");
   });
 
@@ -191,5 +195,21 @@ describe("modular Shopify app shell (Flagship + Wedge)", () => {
     if (!reactivate.ok) return;
     expect(reactivate.value.status).toBe("ready");
     expect(reactivate.value.nextEnabledModules).toEqual(["connections", "convert"]);
+
+    const reviewsPlan = planModuleActivation({
+      profile: "flagship_public_v1",
+      grantedScopes: ["read_customer_events", "read_orders", "read_products", "write_pixels"],
+      enabledModules: ["connections", "analytics"],
+      targetModule: "reviews",
+    });
+    expect(reviewsPlan.ok).toBe(true);
+    if (!reviewsPlan.ok) return;
+    expect(reviewsPlan.value.status).toBe("scopes_required");
+    expect(reviewsPlan.value.scopesToRequest).toEqual([
+      "read_customers",
+      "read_fulfillments",
+      "write_discounts",
+      "write_products",
+    ]);
   });
 });
