@@ -65,7 +65,7 @@ export const GROWTH_KIT_SHOPIFY_MODULES: Readonly<
     scopes: Object.freeze(["read_discounts", "write_discounts"]),
     protectedScopes: Object.freeze([]),
     requiresProtectedCustomerData: false,
-    requiresExtensions: Object.freeze(["theme_app_extension"] as const),
+    requiresExtensions: Object.freeze(["theme_app_extension", "checkout_ui"] as const),
   }),
   reviews: Object.freeze({
     slug: "reviews",
