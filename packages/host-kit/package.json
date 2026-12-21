@@ -1,6 +1,6 @@
 {
   "name": "@archwayai/host-kit",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "license": "Apache-2.0",
   "author": "Archway AI",
   "description": "Shared install, OAuth, webhook, token custody, and privacy layer for Shopify and Archway Commerce apps",

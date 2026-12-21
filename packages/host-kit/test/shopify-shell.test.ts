@@ -57,6 +57,26 @@ describe("modular Shopify app shell (Flagship + Wedge)", () => {
     ]);
   });
 
+  it("declares the Convert checkout UI extension without widening flagship_public_v1 scopes", () => {
+    const convert = GROWTH_KIT_SHOPIFY_MODULES.convert;
+    expect(convert.requiresExtensions).toEqual(["theme_app_extension", "checkout_ui"]);
+    expect(convert.scopes).toEqual(["read_discounts", "write_discounts"]);
+    expect(convert.protectedScopes).toEqual([]);
+    expect(convert.requiresProtectedCustomerData).toBe(false);
+
+    const res = resolveShopifyAppScopes({ profile: "flagship_public_v1" });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const allScopes = [...res.value.requiredScopes, ...res.value.optionalScopes];
+    expect(res.value.optionalScopes).toContain("write_discounts");
+    expect(allScopes).not.toContain("write_orders");
+    for (const descriptor of Object.values(GROWTH_KIT_SHOPIFY_MODULES)) {
+      for (const scope of descriptor.protectedScopes) {
+        expect(allScopes).not.toContain(scope);
+      }
+    }
+  });
+
   it("refuses protected subscription scopes in flagship_public_v1 so v1 App Store submission stays unblocked", () => {
     const res = resolveShopifyAppScopes({
       profile: "flagship_public_v1",

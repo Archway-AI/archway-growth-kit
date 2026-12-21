@@ -12,6 +12,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `@archwayai/config-kit`: initial zero-dependency Estate Config-as-Code v1 primitives (`@archwayai/config-kit/{envelope,secrets,plan,agent-pack,cli}`): RFC 8785 canonical JSON hashing, portable config envelopes, `$secretRef` guards, deterministic diff/plan/receipt contracts, default-deny permission audits, checksum-pinned `archway.agent-pack.v1` verification, and agent-native CLI envelopes.
 - `@archwayai/config-kit`: added zero-dependency multi-app Brand Stack orchestrator (`@archwayai/config-kit/stack`, `archway.stack.v1`) and injectable CLI (`@archwayai/config-kit/stack-cli`, `archway-stack` bin) supporting `validate`, `export`, `diff`, `drift`, `apply`, and `pack verify` across `rest_v1`, `connect_rpc_v1`, and `local_file_v1` adapters with `none`, `bearer`, `reviews_s2s_hmac`, and `connect_hmac_v1` auth signers, declarative cross-app checks (`equals`, `present`, `subset_of`, `host_consistent`), deterministic `stack_plan_hash` fencing, per-app derived idempotency keys (`<key>:<app>`), fail-stop apply with rollback snapshot collection, opt-in `compat: "estate-v1"` agent-pack manifest verification, and a 7-app clean-room example under `examples/brand-stack/`.
 
+## [0.2.2] - 2026-12-21 (`@archwayai/host-kit`)
+
+### Fixed
+
+- `@archwayai/host-kit/shopify-shell`: included `checkout_ui` in `GROWTH_KIT_SHOPIFY_MODULES.convert.requiresExtensions` to match Convert's verified Checkout UI extension in the flagship Shopify app. Convert scopes are unchanged (`read_discounts`, `write_discounts`), and `flagship_public_v1` still excludes `write_orders` and protected subscription scopes.
+
 ## [0.2.1] - 2026-12-21 (`@archwayai/host-kit`)
 
 ### Fixed
