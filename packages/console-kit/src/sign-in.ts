@@ -358,7 +358,8 @@ export function createConsoleSignIn(options: ConsoleSignInOptions): ConsoleSignI
         response_type: "code",
         client_id: config.clientId,
         redirect_uri: redirectUri,
-        scope: "openid",
+        // Not "openid": Console then adds its UserInfo address to the token's audience.
+        scope: "profile",
         resource: config.audience,
         state,
         code_challenge: createHash("sha256").update(pending.codeVerifier).digest("base64url"),

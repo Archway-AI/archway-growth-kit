@@ -142,7 +142,7 @@ The page for the app's own data still decides what the person may see. `read` sa
 
 ### In Console
 
-Register the app as a public client that requires PKCE, with the exact `redirectUri`, and let that client ask for the app's resource (`config.audience`). The sign-in asks for the `openid` scope only, so the token's `aud` holds the app's resource and Console's UserInfo address. A client that is not marked as trusted shows the person a consent page the first time. With the default settings above, only an owner or admin gets in, and Console must know which store they mean.
+Register the app as a public client that requires PKCE, with the exact `redirectUri`, and let that client ask for the app's resource (`config.audience`). The sign-in asks for the `profile` scope, so allow the client that scope. It does not ask for `openid`: Console would then add its UserInfo address to the token's `aud`, and the app needs no ID token. The token names the app's resource alone. A client that is not marked as trusted shows the person a consent page the first time. With the default settings above, only an owner or admin gets in, and Console must know which store they mean.
 
 An app that has to open before there is a store, such as for first-time setup, uses `storeScope: "optional"`, sets `allowOrgScope: true` and passes `verifier.authorizeOrgScope`. Its session has `principal.scope` `"org"` and no `storeId`.
 

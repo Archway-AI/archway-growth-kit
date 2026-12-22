@@ -181,7 +181,7 @@ describe("signing in", () => {
       client_id: CLIENT_ID,
       redirect_uri: CALLBACK,
       resource: `${APP}/api`,
-      scope: "openid",
+      scope: "profile",
       code_challenge_method: "S256",
     });
     expect(authorize.searchParams.getAll("resource")).toHaveLength(1);
@@ -279,7 +279,7 @@ describe("signing in", () => {
     await browser.visit(signIn.callback, provider.approve(authorize));
 
     expect(new URL(authorize).searchParams.get("store_id")).toBe(other);
-    expect(new URL(authorize).searchParams.get("scope")).toBe("openid");
+    expect(new URL(authorize).searchParams.get("scope")).toBe("profile");
     expect((await read())?.principal.storeId).toBe(STORE);
   });
 
