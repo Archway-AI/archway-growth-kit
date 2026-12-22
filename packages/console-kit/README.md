@@ -200,7 +200,8 @@ const frame =
         allowLoopbackHttp: oidc.config.allowLoopbackHttp,
       })
     : null;
-// null: draw the app's own menu.
+// null: draw the app's own menu. With AppFrame from @archwayai/ui,
+// pass `oidc ? (frame ?? "unavailable") : "none"`.
 ```
 
 It waits two seconds at most, reads at most 512 KB, follows no redirect and checks the answer with `validateConsoleFrame`.
