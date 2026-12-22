@@ -175,6 +175,10 @@ describe("parseAttentionReport", () => {
   it("puts text on one line and rejects text that cannot be read as written", () => {
     const [item] = read([{ ...due("a"), detail: "Two\n  lines" }]).items;
     expect(item?.detail).toBe("Two lines");
+    const [labelled] = read([{ ...due("a"), actionLabel: "Fix\nDNS" }]).items;
+    expect(labelled?.actionLabel).toBe("Fix DNS");
+    expect(accepts({ ...due("a"), actionLabel: "x".repeat(80) })).toBe(true);
+    expect(accepts({ ...due("a"), actionLabel: "x".repeat(81) })).toBe(false);
     for (const title of ["", "bell\u0007", "next\u0085line", "\u200b", "\u3164", "\u2800 \u2800"]) {
       expect(accepts({ ...due("a"), title }), JSON.stringify(title)).toBe(false);
     }

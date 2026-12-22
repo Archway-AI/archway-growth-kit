@@ -25,6 +25,8 @@ interface ConsoleAttentionFields {
   readonly storeId: string | null;
   readonly title: string;
   readonly detail?: string | undefined;
+  /** What the item's button says, such as "Fix DNS". */
+  readonly actionLabel?: string | undefined;
   readonly since: string;
   /** Root-relative path under the reporting app's studio address. */
   readonly link: string;
@@ -105,6 +107,9 @@ function readItem(
     title: readText(value["title"], `${path}.title`, 280, issues),
     ...(value["detail"] !== undefined
       ? { detail: readText(value["detail"], `${path}.detail`, 500, issues) }
+      : {}),
+    ...(value["actionLabel"] !== undefined
+      ? { actionLabel: readText(value["actionLabel"], `${path}.actionLabel`, 80, issues) }
       : {}),
     since: readTime(value["since"], `${path}.since`, issues),
     link: readLink(value["link"], `${path}.link`, issues),
