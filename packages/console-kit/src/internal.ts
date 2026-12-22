@@ -1,8 +1,21 @@
-import { parseStrictCanonicalHttpsUrl } from "./http.ts";
+import { normalizeUuidLower, parseStrictCanonicalHttpsUrl } from "./http.ts";
+import type { ConsoleActorKind } from "./manifest.ts";
+
+const ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const PERSON_ID_RE = /^console:[A-Za-z0-9._:-]{1,120}$/;
+const UTC_TIME_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{3})?Z$/;
+const LINK_SEGMENT_RE = /^[A-Za-z0-9._~:-]{1,128}$/;
+const LINK_QUERY_RE = /^[A-Za-z0-9._~:,=&+-]*$/;
 
 export interface ConsoleAppValidationIssue {
   readonly path: string;
   readonly message: string;
+}
+
+/** Who did something. The id is never a name or an email address. */
+export interface ConsoleActorRef {
+  readonly kind: ConsoleActorKind;
+  readonly id: string;
 }
 
 export function hasControlChar(value: string): boolean {
@@ -56,4 +69,162 @@ export function normalizeEndpoint(
   }
   const trimmedPath = parsed.pathname.replace(/\/+$/, "");
   return trimmedPath ? `${parsed.origin}${trimmedPath}` : parsed.origin;
+}
+
+export function readRecord(
+  value: unknown,
+  path: string,
+  keys: readonly string[],
+  issues: ConsoleAppValidationIssue[],
+): Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    issues.push({ path, message: "Must be an object." });
+    return {};
+  }
+  rejectExtraKeys(value, new Set(keys), path, issues);
+  return value;
+}
+
+export function readList(
+  value: unknown,
+  path: string,
+  maxLength: number,
+  issues: ConsoleAppValidationIssue[],
+): readonly unknown[] {
+  if (!Array.isArray(value) || value.length > maxLength) {
+    issues.push({ path, message: `Must be an array of up to ${maxLength} entries.` });
+    return [];
+  }
+  // Array.from turns holes into undefined, so a sparse array cannot skip validation.
+  return Array.from(value);
+}
+
+export function readMatch(
+  value: unknown,
+  pattern: RegExp,
+  path: string,
+  message: string,
+  issues: ConsoleAppValidationIssue[],
+): string {
+  if (typeof value === "string" && pattern.test(value)) return value;
+  issues.push({ path, message });
+  return "";
+}
+
+export function readId(value: unknown, path: string, issues: ConsoleAppValidationIssue[]): string {
+  const id = readMatch(value, ID_RE, path, `Must match ${ID_RE}.`, issues);
+  return normalizeUuidLower(id) ?? id;
+}
+
+export function readNullableId(
+  value: unknown,
+  path: string,
+  issues: ConsoleAppValidationIssue[],
+): string | null {
+  return value === null ? null : readId(value, path, issues);
+}
+
+export function readText(
+  value: unknown,
+  path: string,
+  maxLength: number,
+  issues: ConsoleAppValidationIssue[],
+): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (text.length < 1 || text.length > maxLength || hasControlChar(text)) {
+    issues.push({ path, message: `Must be 1 to ${maxLength} printable characters.` });
+  }
+  return text;
+}
+
+export function readChoice<T extends string>(
+  value: unknown,
+  choices: readonly T[],
+  path: string,
+  issues: ConsoleAppValidationIssue[],
+): T | undefined {
+  const choice = choices.find((entry) => entry === value);
+  if (choice === undefined) {
+    issues.push({ path, message: `Must be one of: ${choices.join(", ")}.` });
+  }
+  return choice;
+}
+
+export function readTime(
+  value: unknown,
+  path: string,
+  issues: ConsoleAppValidationIssue[],
+): string {
+  if (typeof value === "string") {
+    const match = UTC_TIME_RE.exec(value);
+    const epoch = match ? Date.parse(value) : Number.NaN;
+    // Date.parse rolls 30 February over into March, so compare the round trip.
+    if (match && !Number.isNaN(epoch)) {
+      if (new Date(epoch).toISOString() === `${match[1]}${match[2] ?? ".000"}Z`) return value;
+    }
+  }
+  issues.push({ path, message: "Must be a real UTC time such as 2026-01-31T09:30:00Z." });
+  return "";
+}
+
+function isAppLink(value: string): boolean {
+  if (value.length > 512 || !value.startsWith("/")) return false;
+  const [route = "", query = "", ...rest] = value.split("?");
+  if (rest.length > 0 || !LINK_QUERY_RE.test(query)) return false;
+  return (
+    route === "/" ||
+    route
+      .slice(1)
+      .split("/")
+      .every((segment) => segment !== "." && segment !== ".." && LINK_SEGMENT_RE.test(segment))
+  );
+}
+
+export function readLink(
+  value: unknown,
+  path: string,
+  issues: ConsoleAppValidationIssue[],
+): string {
+  if (typeof value === "string" && isAppLink(value)) return value;
+  issues.push({
+    path,
+    message: "Must be a root-relative path without dot-segments, encoding or a fragment.",
+  });
+  return "";
+}
+
+export function readActor<K extends ConsoleActorKind>(
+  value: unknown,
+  kinds: readonly [K, ...K[]],
+  path: string,
+  issues: ConsoleAppValidationIssue[],
+): ConsoleActorRef & { readonly kind: K } {
+  const actor = readRecord(value, path, ["kind", "id"], issues);
+  const kind = readChoice(actor["kind"], kinds, `${path}.kind`, issues) ?? kinds[0];
+  const id =
+    kind === "person"
+      ? readMatch(
+          actor["id"],
+          PERSON_ID_RE,
+          `${path}.id`,
+          'A person id must be "console:<sub>".',
+          issues,
+        )
+      : readId(actor["id"], `${path}.id`, issues);
+  return Object.freeze({ kind, id });
+}
+
+/** Skips empty strings, which are values that another check already rejected. */
+export function rejectRepeats(
+  values: readonly string[],
+  path: (index: number) => string,
+  issues: ConsoleAppValidationIssue[],
+): void {
+  const seen = new Set<string>();
+  values.forEach((value, index) => {
+    if (value && seen.has(value)) {
+      issues.push({ path: path(index), message: `"${value}" is listed twice.` });
+    }
+    seen.add(value);
+  });
 }
