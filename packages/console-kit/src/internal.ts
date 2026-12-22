@@ -11,7 +11,8 @@ const DIRECTION_RE = /[\u202a-\u202e\u2066-\u2069]/g;
 /** Characters that Unicode calls letters or symbols but that show nothing. */
 const BLANK_RE = /[\p{Default_Ignorable_Code_Point}\u2800]/gu;
 const VISIBLE_RE = /[\p{L}\p{N}\p{P}\p{S}]/u;
-const AGENT_ID_RE = /^(?!\s)[^\p{C}\p{Zl}\p{Zp}@]{1,128}(?<!\s)$/u;
+const AGENT_ID_RE =
+  /^(?!\s)[^\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800@]{1,128}(?<!\s)$/u;
 
 export interface ConsoleAppValidationIssue {
   readonly path: string;
@@ -225,7 +226,7 @@ export function readActor<K extends ConsoleActorKind>(
           actor["id"],
           AGENT_ID_RE,
           `${path}.id`,
-          "An agent id must be 1 to 128 characters without @, control or invisible characters.",
+          "An agent id must be 1 to 128 characters without @, invisible characters or a space at either end.",
           issues,
         );
   return Object.freeze({ kind, id });

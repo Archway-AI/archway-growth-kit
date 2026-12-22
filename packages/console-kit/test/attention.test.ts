@@ -99,6 +99,11 @@ describe("parseAttentionReport", () => {
     expect(badWork.items.map((item) => item.id)).toEqual(["a", "b"]);
     expect(badWork.incomplete).toBe(true);
     expect(read([...good, { ...fields("c"), kind: "reminder" }]).incomplete).toBe(true);
+    const badIdeaLast = [
+      { ...problem("c"), title: "" },
+      { ...suggestion("d", "act_2"), title: "" },
+    ];
+    expect(read(badIdeaLast).incomplete).toBe(true);
   });
 
   it("counts two pieces of work on one record, and one piece sent twice once", () => {
@@ -110,6 +115,9 @@ describe("parseAttentionReport", () => {
     const summary = summarizeAttention(both.items);
     expect([summary.total, summary.requests, summary.suggestions.length]).toEqual([2, 1, 1]);
     expect(both.incomplete).toBe(false);
+
+    const late = summarizeAttention(read([due("order_42"), problem("order_42")]).items);
+    expect(late.items.map((item) => item.kind).toSorted()).toEqual(["due", "problem"]);
 
     const twice = read([due("a"), due("a")]);
     expect(summarizeAttention(twice.items).total).toBe(1);

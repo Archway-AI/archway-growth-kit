@@ -182,7 +182,7 @@ function comparePrecedence(a: ConsoleAttentionItem, b: ConsoleAttentionItem): nu
 
 /**
  * Merges the items of all apps and counts them. An item counts once: by `actionId` when it has one,
- * otherwise by app and `id`. For one key, a request wins over a suggestion, then the earliest
+ * otherwise by app, kind and `id`. For one key, a request wins over a suggestion, then the earliest
  * `since`, then the lowest app slug.
  */
 export function summarizeAttention(
@@ -190,7 +190,9 @@ export function summarizeAttention(
 ): ConsoleAttentionSummary {
   const seen = new Set<string>();
   const unique = items.toSorted(comparePrecedence).filter((item) => {
-    const key = JSON.stringify(item.actionId === undefined ? [item.app, item.id] : [item.actionId]);
+    const key = JSON.stringify(
+      item.actionId === undefined ? [item.app, item.kind, item.id] : [item.actionId],
+    );
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

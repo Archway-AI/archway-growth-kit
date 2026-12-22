@@ -125,7 +125,16 @@ describe("validateAgentAction", () => {
   it("takes an agent id as its owner wrote it, but not an email address", () => {
     expect(withAgent("Claude Code")).toBe(true);
     expect(withAgent("x".repeat(128))).toBe(true);
-    for (const id of ["", " ops", "ops@example.com", "ops\u202e", "a\u2028b", "x".repeat(129)]) {
+    for (const id of [
+      "",
+      " ops",
+      "ops@example.com",
+      "ops\u202e",
+      "a\u2028b",
+      "ops\u3164",
+      "\u2800",
+      "x".repeat(129),
+    ]) {
       expect(withAgent(id), JSON.stringify(id)).toBe(false);
     }
   });
