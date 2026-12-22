@@ -73,6 +73,7 @@ const { total, byApp, requests, suggestions } = summarizeAttention(items);
 ```
 
 - An app answers with `{ schema, items }` and does not name itself. Pass the slug of the app you asked.
+- `actionLabel` is optional. It is what the item's button says, such as "Fix DNS".
 - An item that is not valid is dropped and the others are kept. `incomplete` is true when the dropped item was one that counts. There is no limit on the number of items, so limit the size of the body you fetch.
 - An item counts once. The key is `actionId` when the item has one, and otherwise the app, kind and `id`. So one order can be due and have a problem, and both count. For one key, a request wins over a suggestion, then the earliest `since` wins, then the lowest app slug. A suggestion never counts and has its own list.
 - The app that owns the work reports it. A service that only records agent actions reports an action when it belongs to no app, and leaves the others to their app.
