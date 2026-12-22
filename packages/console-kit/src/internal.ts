@@ -246,3 +246,81 @@ export function rejectRepeats(
     seen.add(value);
   });
 }
+
+export async function readCappedJsonBody(response: Response, limit: number): Promise<unknown> {
+  const declared = response.headers.get("content-length");
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > limit)) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("Response content-length exceeded");
+  }
+  if (!response.body) {
+    throw new Error("Empty response body");
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => {});
+        throw new Error("Response body size exceeded");
+      }
+      chunks.push(next.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const decoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  return JSON.parse(decoded);
+}
+
+export interface JsonRequestLimits {
+  readonly fetch: typeof fetch;
+  /** Covers the whole answer, so a body that trickles in is cut off too. */
+  readonly timeoutMs: number;
+  readonly maxBytes: number;
+}
+
+export interface JsonAnswer {
+  readonly status: number;
+  /** Undefined unless the status is 200. */
+  readonly body: unknown;
+}
+
+/**
+ * One request to Console that expects JSON. Throws when there is no usable answer. A redirect is
+ * refused, so a token or a code never follows one to another address.
+ */
+export async function requestJson(
+  url: string,
+  init: RequestInit,
+  limits: JsonRequestLimits,
+): Promise<JsonAnswer> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Request timed out")), limits.timeoutMs);
+  });
+  const run = async (): Promise<JsonAnswer> => {
+    const response = await limits.fetch(url, {
+      ...init,
+      cache: "no-store",
+      redirect: "error",
+      signal: controller.signal,
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => {});
+      return { status: response.status, body: undefined };
+    }
+    return { status: 200, body: await readCappedJsonBody(response, limits.maxBytes) };
+  };
+  try {
+    return await Promise.race([run(), deadline]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}

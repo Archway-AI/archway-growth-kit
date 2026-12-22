@@ -17,6 +17,7 @@ import {
   type HostResolver,
   type ResolvedAddress,
 } from "./http.ts";
+import { readCappedJsonBody } from "./internal.ts";
 import {
   CONSOLE_ACTOR_KINDS,
   CONSOLE_ORG_ROLES,
@@ -822,36 +823,6 @@ function compileJwksDocument(document: unknown, fetchedAt: number): CompiledJwks
     if (compiled) keys.set(kid, compiled);
   }
   return { knownKids, keys, fetchedAt };
-}
-
-async function readCappedJsonBody(response: Response, limit: number): Promise<unknown> {
-  const declared = response.headers.get("content-length");
-  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > limit)) {
-    await response.body?.cancel().catch(() => {});
-    throw new JwksUnavailableError("JWKS content-length exceeded");
-  }
-  if (!response.body) {
-    throw new JwksUnavailableError("Empty JWKS response body");
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const next = await reader.read();
-      if (next.done) break;
-      total += next.value.byteLength;
-      if (total > limit) {
-        await reader.cancel().catch(() => {});
-        throw new JwksUnavailableError("JWKS body size exceeded");
-      }
-      chunks.push(next.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const decoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
-  return JSON.parse(decoded);
 }
 
 function clientBound(payload: Record<string, unknown>, clientId: string): boolean {
