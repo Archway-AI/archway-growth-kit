@@ -99,9 +99,9 @@ import { createConsoleSignIn } from "@archwayai/console-kit/sign-in";
 
 // Until CONSOLE_OIDC_ENABLED is "true", `signIn` is null and the app works as before.
 const oidc =
-  consoleOidcMode(env) === "off"
-    ? null
-    : validateConsoleOidcConfig(env, { storeScope: "required", allowedRoles: ["owner", "admin"] });
+  consoleOidcMode(env) === "on"
+    ? validateConsoleOidcConfig(env, { storeScope: "required", allowedRoles: ["owner", "admin"] })
+    : null;
 if (oidc && !oidc.ok) throw new Error(oidc.error);
 
 export const signIn = oidc
@@ -113,17 +113,18 @@ export const signIn = oidc
   : null;
 ```
 
-| Setting                            | Value                                                                                                                                           |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CONSOLE_OIDC_ENABLED`             | `true` turns sign-in on. Leave it out, or set `false`, to keep it off.                                                                          |
-| `CONSOLE_OIDC_ISSUER`              | Console's origin, such as `https://console.example.com`, with no path or slash at the end.                                                      |
-| `CONSOLE_OIDC_AUDIENCE`            | The app's resource address, exactly as Console has it.                                                                                          |
-| `CONSOLE_OIDC_CLIENT_ID`           | The client id Console gave the app.                                                                                                             |
-| `CONSOLE_OIDC_STORE_BINDINGS_JSON` | Which of the app's tenants each store is: `[{ "orgId", "storeId", "tenantId" }]`. Needed when `storeScope` is `"required"`.                     |
-| `CONSOLE_OIDC_JWKS_URL`            | Optional. Where Console's signing keys are, on the issuer's origin.                                                                             |
-| `CONSOLE_OIDC_ALLOW_LOOPBACK_HTTP` | Local development only. `true` allows `http://localhost` and `http://127.0.0.1`, each with a port, in the addresses above and in `redirectUri`. |
+| Setting                            | Value                                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONSOLE_OIDC_ENABLED`             | `true` turns sign-in on. Anything else keeps it off.                                                                                              |
+| `CONSOLE_OIDC_ISSUER`              | Console's origin, such as `https://console.example.com`, with no path or slash at the end.                                                        |
+| `CONSOLE_OIDC_AUDIENCE`            | The app's resource address, exactly as Console has it.                                                                                            |
+| `CONSOLE_OIDC_CLIENT_ID`           | The client id Console gave the app.                                                                                                               |
+| `CONSOLE_OIDC_STORE_BINDINGS_JSON` | Which of the app's tenants each store is: `[{ "orgId", "storeId", "tenantId" }]`. `tenantId` is a UUID. Needed when `storeScope` is `"required"`. |
+| `CONSOLE_OIDC_JWKS_URL`            | Optional. Where Console's signing keys are, on the issuer's origin.                                                                               |
+| `CONSOLE_OIDC_ALLOW_LOOPBACK_HTTP` | Local development only. `true` allows `http://localhost` and `http://127.0.0.1`, each with a port, in the addresses above and in `redirectUri`.   |
+| `SIGN_IN_COOKIE_KEYS`              | The app's own secret, one key or several with commas between them. The example above reads it, and needs it when sign-in is on.                   |
 
-`console_oidc_unconfigured` means one of these is missing or not in the form above.
+`console_oidc_unconfigured` means a `CONSOLE_OIDC_` setting is missing or not in the form above.
 
 Route the handlers when `signIn` is there. They take a web `Request` and answer a `Response`. In Next.js, where `off` answers 404:
 
