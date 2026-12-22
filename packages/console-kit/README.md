@@ -6,11 +6,13 @@ Zero-runtime-dependency, framework-agnostic Apache-2.0 primitives for the Archwa
 
 | Import                                | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@archwayai/console-kit`              | Full re-export of all eight modules below.                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `@archwayai/console-kit`              | Full re-export of all ten modules below.                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `@archwayai/console-kit/manifest`     | `archway.console-app.v1` strict manifest validation (`validateConsoleAppManifest`), server-side pinned app allowlist (`createPinnedAppRegistry`) sorted by `launcherOrder`, traversal-safe deep-link resolution (`resolveAppDeepLink`), canonical slug constants, and multi-store OAuth scope helpers (`buildStoreScope`/`parseStoreScope`).                                                                                                        |
 | `@archwayai/console-kit/frame`        | `archway.console-frame.v1`, the data behind every app's frame: organization, apps, stores, attention totals and links (`validateConsoleFrame`).                                                                                                                                                                                                                                                                                                     |
 | `@archwayai/console-kit/attention`    | `archway.console-attention.v1`, the items an app reports (`parseAttentionReport`), and the one place that merges and counts them (`summarizeAttention`).                                                                                                                                                                                                                                                                                            |
 | `@archwayai/console-kit/agent-action` | `archway.console-agent-action.v1`, one action that an agent asked for or took, with its state (`validateAgentAction`).                                                                                                                                                                                                                                                                                                                              |
+| `@archwayai/console-kit/sign-in`      | One server-side sign-in from Console for an app (`createConsoleSignIn`): start, callback, sign-out and read. See [Signing in from Console](#signing-in-from-console).                                                                                                                                                                                                                                                                               |
+| `@archwayai/console-kit/frame-client` | `fetchConsoleFrame`, which asks Console for the frame data with the person's token and answers null on any failure.                                                                                                                                                                                                                                                                                                                                 |
 | `@archwayai/console-kit/oidc`         | Hardened RS256-only JWKS & OIDC JWT verifier (`createConsoleOidcVerifier`), DNS-pinned SSRF-safe `pinnedJwksFetch`, `validateConsoleOidcConfig`, `mapConsoleRole`, `assertUnambiguousAdminAuthMode`, `rejectDualCredentials`, and `extractBearerToken`.                                                                                                                                                                                             |
 | `@archwayai/console-kit/s2s`          | Uniform Console-to-App Tier 2 HMAC-SHA256 request signing and verification (`signConsoleS2sRequest`, `verifyConsoleS2sRequest`), strict canonical Base64 secret decoding, workspace header guard (`extractWorkspaceHeader`), and `createMemoryNonceStore`.                                                                                                                                                                                          |
 | `@archwayai/console-kit/http`         | Lowercase UUID canonicalization (`normalizeUuidLower`), non-public IP blocklist (`isBlockedIpAddress`), strict canonical HTTPS URL validation (`parseStrictCanonicalHttpsUrl`), DNS-pinned lookup (`createPinnedLookup`), admin response headers (`applyAdminResponseHeaders`), Node HTTP keep-alive hardening (`hardenNodeHttpServer`), CSRF origin guard (`isCrossOriginBrowserMutation`), and CSP script hashing (`computeInlineScriptCspHash`). |
@@ -86,6 +88,94 @@ const { total, byApp, requests, suggestions } = summarizeAttention(items);
 - Text comes back on one line, and direction overrides, embeddings and isolates are removed. Text that shows nothing is not valid. Titles take up to 280 characters, `detail` and `reason` up to 500, and names and `actionLabel` up to 80. A frame takes up to 64 apps, 500 stores and 100 other organizations.
 - Links are root-relative paths with an optional query. They take up to 512 characters, no `%` encoding and no fragment. To open an item or retry link, append it to the app's `url`. `new URL(link, url)` would drop the path of the studio address.
 - Frame `links` are paths in Console. The frame has no Console address, so an app uses the one it already has.
+
+## Signing in from Console
+
+A person who is signed in to Console opens an app and is in, with nothing to paste. The app runs the authorization code flow with PKCE, `state` and one resource. It holds no client secret. The access token stays on the app's server, sealed in a cookie that page scripts cannot read.
+
+```ts
+import { validateConsoleOidcConfig } from "@archwayai/console-kit/oidc";
+import { createConsoleSignIn } from "@archwayai/console-kit/sign-in";
+
+const oidc = validateConsoleOidcConfig(env, {
+  storeScope: "required",
+  allowedRoles: ["owner", "admin"],
+});
+if (!oidc.ok) throw new Error(oidc.error);
+
+export const signIn = createConsoleSignIn({
+  config: oidc.config,
+  redirectUri: "https://reviews.example.com/auth/callback",
+  cookieKeys: env.SIGN_IN_COOKIE_KEYS!.split(","), // `openssl rand -base64 32`
+});
+```
+
+Route the four handlers. They take a web `Request` and answer a `Response`. In Next.js:
+
+```ts
+export const GET = (request: Request) => signIn.start(request); // app/auth/start/route.ts
+export const GET = (request: Request) => signIn.callback(request); // app/auth/callback/route.ts
+export const POST = (request: Request) => signIn.signOut(request); // app/auth/sign-out/route.ts
+```
+
+In a plain Node server:
+
+```ts
+createServer(async (req, res) => {
+  const request = new Request(`https://reviews.example.com${req.url}`, {
+    method: req.method,
+    headers: req.headers as Record<string, string>,
+  });
+  const response = await route(request); // your router, which calls the handlers
+  res.statusCode = response.status;
+  res.setHeaders(response.headers); // keeps each Set-Cookie header apart
+  res.end(await response.text());
+});
+```
+
+`read(request)` answers `{ accessToken, principal, expiresAt }` or null. `expiresAt` is in seconds. When a page gets null, redirect to the start route with `?returnTo=` set to the page's path. When an API request gets null, answer 401. In a Next.js server component, build the request from the incoming headers: `new Request(appUrl, { headers: await headers() })`.
+
+The page for the app's own data still decides what the person may see. `read` says who the person is and which store the token names.
+
+### In Console
+
+Register the app as a public client that requires PKCE, with the exact `redirectUri`, and let that client ask for the app's resource (`config.audience`). The sign-in asks for the `openid` scope only, so the token's `aud` holds the app's resource and Console's UserInfo address. A client that is not marked as trusted shows the person a consent page the first time. With the default settings above, only an owner or admin gets in, and Console must know which store they mean.
+
+### Rules the handlers keep
+
+| Question                     | What happens                                                                                                                                                                                                                                                                                                            |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cookie names                 | `__Host-archway-session-<id>` for the session and `__Host-archway-signin-<id>.<state>` for an attempt, where `<id>` is a hash of the client id. `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`. Over loopback http there is no `__Host-` prefix and no `Secure`.                                                        |
+| Sealing                      | AES-256-GCM with a key derived from your secret. The cookie name is authenticated, so one cookie cannot pose as another.                                                                                                                                                                                                |
+| Rotating a key               | The first key seals and every key opens. To replace one without signing anyone out, add the new key second, then move it first, then remove the old key after an hour. Each step is a deploy that must finish before the next.                                                                                          |
+| A token too large            | A cookie over 4096 bytes would be dropped by the browser, so the callback refuses it and says so. Console tokens are about 1 KB, and the sealed cookie is about 1.5 KB.                                                                                                                                                 |
+| Two tabs at once             | Each attempt has its own cookie for ten minutes. Both finish, in either order. The newest four attempts are kept.                                                                                                                                                                                                       |
+| Back or reload after sign-in | The attempt is used up. A person who has a session goes to `homePath`. Nothing from the address is used.                                                                                                                                                                                                                |
+| Expiry                       | The session ends when the token does, at most an hour. There is no refresh token. The app starts again, and the person, still signed in to Console, comes straight back.                                                                                                                                                |
+| `returnTo`                   | A path on the app's own origin, up to 1024 characters. Anything else becomes `homePath`.                                                                                                                                                                                                                                |
+| `store_id`                   | Sent on to Console as a request for that store. The store the app uses is `principal.storeId`, from the token. Do not start again only because the two differ.                                                                                                                                                          |
+| A change from another origin | `read` answers null for anything but GET, HEAD and OPTIONS unless the request comes from the app's own origin. If you build the `Request` yourself, give it the real method and headers.                                                                                                                                |
+| Sign-out                     | POST from the app's own origin. It ends the session in this app and shows a signed-out page. It does not redirect to a page that would sign the person straight back in, and it does not sign them out of Console.                                                                                                      |
+| Refusals                     | A page with a way to try again, never a redirect, so a person the app cannot accept does not loop. The `x-console-sign-in-error` header holds a short code for your logs: `state_unknown`, `issuer_mismatch`, `console_refused`, `console_unavailable`, `store_selection_required`, `token_refused`, `token_too_large`. |
+
+Link to the start route with a plain link. A framework that fetches links ahead of a click would start attempts that nobody finishes.
+
+### The frame
+
+```ts
+import { fetchConsoleFrame } from "@archwayai/console-kit/frame-client";
+
+const session = await signIn.read(request);
+const frame =
+  session &&
+  (await fetchConsoleFrame({
+    consoleUrl: oidc.config.issuer,
+    accessToken: session.accessToken,
+  }));
+// null: draw the app's own menu.
+```
+
+It waits two seconds at most, reads at most 512 KB, follows no redirect and checks the answer with `validateConsoleFrame`.
 
 ## Security guarantees
 

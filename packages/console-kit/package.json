@@ -41,6 +41,14 @@
       "types": "./dist/agent-action.d.ts",
       "import": "./dist/agent-action.js"
     },
+    "./sign-in": {
+      "types": "./dist/sign-in.d.ts",
+      "import": "./dist/sign-in.js"
+    },
+    "./frame-client": {
+      "types": "./dist/frame-client.d.ts",
+      "import": "./dist/frame-client.js"
+    },
     "./oidc": {
       "types": "./dist/oidc.d.ts",
       "import": "./dist/oidc.js"
