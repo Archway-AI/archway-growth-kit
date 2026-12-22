@@ -60,16 +60,20 @@ Console writes the frame. Each app reports its own attention items. The service 
 import { parseAttentionReport, summarizeAttention } from "@archwayai/console-kit/attention";
 
 // `answers` holds one entry for each app you asked: its slug and the parsed JSON body.
-const items = answers.flatMap(({ app, body }) => {
-  const report = parseAttentionReport(body, { app });
-  return report.ok ? report.items : [];
-});
+const reports = answers.map(({ app, body }) => ({
+  app,
+  report: parseAttentionReport(body, { app }),
+}));
+// Say which apps could not be read. A total without them is too low.
+const unread = reports.filter(({ report }) => !report.ok).map(({ app }) => app);
+const items = reports.flatMap(({ report }) => (report.ok ? report.items : []));
 const { total, byApp, requests, suggestions } = summarizeAttention(items);
 ```
 
 - An app answers with `{ schema, items }` and does not name itself. Pass the slug of the app you asked. One bad item rejects the whole answer.
-- An item counts once. The key is `actionId` when the item has one, and otherwise the app and `id`. The report with the earliest `since` wins, then the lowest app slug. A suggestion never counts.
+- An item counts once. The key is `actionId` when the item has one, and otherwise the app and `id`. For one key, a request wins over a suggestion, then the earliest `since` wins, then the lowest app slug. A suggestion never counts.
 - A frame and an agent action each carry their `schema` id.
+- `approvedBy` and `declinedBy` are people, or null when a rule decided. An agent is never either one. `receiptId` is the id of the receipt, not a link.
 - Times are UTC, such as `2026-01-31T09:30:00Z`, with optional milliseconds.
 - Ids match `[A-Za-z0-9._:-]{1,128}`, so an email address is not an id. UUID ids come back in lowercase. A person is `console:<sub>`.
 - Links are root-relative paths with an optional query. They take no `%` encoding and no fragment. To open an item or retry link, append it to the app's `url`. `new URL(link, url)` would drop the path of the studio address.

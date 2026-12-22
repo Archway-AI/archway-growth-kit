@@ -31,7 +31,7 @@ const STATES = {
     state: "done",
     approvedBy: null,
     endedAt: AT,
-    receipt: "Refunded 24.00 USD",
+    receiptId: "rcpt_1",
     undo: { kind: "until", at: "2026-12-22T10:20:00Z" },
   },
   failed: {
@@ -44,7 +44,7 @@ const STATES = {
   unknown: { state: "unknown", approvedBy: PERSON, checkedAt: AT, reason: "No reply in time." },
   declined: { state: "declined", declinedBy: PERSON, endedAt: AT },
   expired: { state: "expired", endedAt: AT },
-  undone: { state: "undone", approvedBy: PERSON, endedAt: AT, receipt: "Refund reversed" },
+  undone: { state: "undone", approvedBy: PERSON, endedAt: AT, receiptId: "rcpt_2" },
 } as const satisfies Record<ConsoleAgentActionState, ConsoleAgentActionOutcome>;
 
 function accepts(overrides: object, state: ConsoleAgentActionState = "waiting"): boolean {
@@ -63,12 +63,16 @@ describe("validateAgentAction", () => {
     expect(accepts({ askedBy: null, storeId: null })).toBe(true);
   });
 
+  it("accepts a decision made by a rule, with no person", () => {
+    expect(accepts({ approvedBy: null }, "done")).toBe(true);
+    expect(accepts({ declinedBy: null }, "declined")).toBe(true);
+  });
+
   it("rejects an agent as the approver or the person who declined", () => {
     expect(accepts({ approvedBy: AGENT }, "running")).toBe(false);
     expect(accepts({ approvedBy: AGENT }, "done")).toBe(false);
     expect(accepts({ declinedBy: AGENT }, "declined")).toBe(false);
     expect(accepts({ approvedBy: { kind: "person", id: AGENT.id } }, "done")).toBe(false);
-    expect(accepts({ declinedBy: null }, "declined")).toBe(false);
   });
 
   it("rejects an agent field that is a person, and a person field that is an agent", () => {
@@ -77,7 +81,7 @@ describe("validateAgentAction", () => {
   });
 
   it("rejects the fields of another state", () => {
-    expect(accepts({ receipt: "Refunded" })).toBe(false);
+    expect(accepts({ receiptId: "rcpt_1" })).toBe(false);
     expect(accepts({ approvedBy: PERSON })).toBe(false);
     expect(accepts({ endedAt: AT }, "running")).toBe(false);
     expect(accepts({ reason: "No" }, "done")).toBe(false);
@@ -118,7 +122,7 @@ describe("validateAgentAction", () => {
   });
 
   it("does not type-check an illegal state", () => {
-    const wide = { ...BASE, ...STATES.waiting, receipt: "Refunded" };
+    const wide = { ...BASE, ...STATES.waiting, receiptId: "rcpt_1" };
     // @ts-expect-error a waiting action has no receipt, even when it arrives through a variable
     const claimed: ConsoleAgentAction = wide;
     // @ts-expect-error an agent can never be the approver

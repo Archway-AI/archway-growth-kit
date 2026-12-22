@@ -188,14 +188,14 @@ describe("summarizeAttention", () => {
     }
   });
 
-  it("lets an earlier suggestion stand for a later request for the same action", () => {
+  it("never lets a suggestion hide a request for the same action", () => {
     const items = [
       ...parsed("commerce", [suggestion("c1", "act_1")]),
       ...parsed("helpdesk", [request("h1", "act_1", "2026-12-21T11:00:00Z")]),
     ];
     const summary = summarizeAttention(items);
-    expect(summary.items.map((item) => item.kind)).toEqual(["suggestion"]);
-    expect([summary.total, summary.requests, summary.suggestions]).toEqual([0, 0, 1]);
+    expect(summary.items.map((item) => item.kind)).toEqual(["request"]);
+    expect([summary.total, summary.requests, summary.suggestions]).toEqual([1, 1, 0]);
   });
 
   it("keeps the same id from two apps apart, and counts an app named constructor", () => {

@@ -178,20 +178,27 @@ function compareItems(a: ConsoleAttentionItem, b: ConsoleAttentionItem): number 
   );
 }
 
+/** Puts suggestions last, so that a suggestion never hides counted work with the same key. */
+function comparePrecedence(a: ConsoleAttentionItem, b: ConsoleAttentionItem): number {
+  return Number(a.kind === "suggestion") - Number(b.kind === "suggestion") || compareItems(a, b);
+}
+
 /**
  * Merges the items of all apps and counts them. An item counts once: by `actionId` when it has one,
- * otherwise by app and `id`. The report with the earliest `since` wins, then the lowest app slug.
+ * otherwise by app and `id`. For one key, a request wins over a suggestion, then the earliest
+ * `since`, then the lowest app slug.
  */
 export function summarizeAttention(
   items: readonly ConsoleAttentionItem[],
 ): ConsoleAttentionSummary {
   const seen = new Set<string>();
-  const merged = items.toSorted(compareItems).filter((item) => {
+  const unique = items.toSorted(comparePrecedence).filter((item) => {
     const key = JSON.stringify(item.actionId === undefined ? [item.app, item.id] : [item.actionId]);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
+  const merged = unique.toSorted(compareItems);
   const counted = merged.filter((item) => item.kind !== "suggestion");
   const byApp = new Map<string, number>();
   for (const item of counted) byApp.set(item.app, (byApp.get(item.app) ?? 0) + 1);

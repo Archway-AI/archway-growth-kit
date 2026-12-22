@@ -47,7 +47,7 @@ type StateField =
   | "endedAt"
   | "checkedAt"
   | "canStop"
-  | "receipt"
+  | "receiptId"
   | "undo"
   | "reason"
   | "retry";
@@ -57,7 +57,7 @@ type InState<S extends ConsoleAgentActionState, F> = { readonly state: S } & Rea
     readonly [K in Exclude<StateField, keyof F>]?: never;
   };
 
-/** `approvedBy` is null when a rule allowed the action. */
+/** `approvedBy` is null when a rule allowed the action, and `declinedBy` when a rule refused it. */
 interface Approval {
   approvedBy: ConsolePersonRef | null;
 }
@@ -65,13 +65,13 @@ interface Approval {
 export type ConsoleAgentActionOutcome =
   | InState<"waiting", Record<never, never>>
   | InState<"running", Approval & { startedAt: string | null; canStop: boolean }>
-  | InState<"done", Approval & { endedAt: string; receipt: string; undo: ConsoleUndo }>
+  | InState<"done", Approval & { endedAt: string; receiptId: string; undo: ConsoleUndo }>
   | InState<"failed", Approval & { endedAt: string; reason: string; retry: string | null }>
   /** The result could not be confirmed, so it is neither done nor failed. */
   | InState<"unknown", Approval & { checkedAt: string; reason: string }>
-  | InState<"declined", { declinedBy: ConsolePersonRef; endedAt: string }>
+  | InState<"declined", { declinedBy: ConsolePersonRef | null; endedAt: string }>
   | InState<"expired", { endedAt: string }>
-  | InState<"undone", Approval & { endedAt: string; receipt: string }>;
+  | InState<"undone", Approval & { endedAt: string; receiptId: string }>;
 
 export interface ConsoleAgentActionFields {
   readonly schema: typeof CONSOLE_AGENT_ACTION_SCHEMA_ID;
@@ -108,12 +108,11 @@ function readOutcome(
   value: Record<string, unknown>,
   issues: ConsoleAppValidationIssue[],
 ): ConsoleAgentActionOutcome {
-  const approvedBy = () =>
-    value["approvedBy"] === null
-      ? null
-      : readActor(value["approvedBy"], ["person"], "approvedBy", issues);
+  const decidedBy = (key: "approvedBy" | "declinedBy") =>
+    value[key] === null ? null : readActor(value[key], ["person"], key, issues);
   const endedAt = () => readTime(value["endedAt"], "endedAt", issues);
-  const text = (key: "receipt" | "reason") => readText(value[key], key, 500, issues);
+  const reason = () => readText(value["reason"], "reason", 500, issues);
+  const receiptId = () => readId(value["receiptId"], "receiptId", issues);
 
   switch (state) {
     case "waiting":
@@ -124,7 +123,7 @@ function readOutcome(
       }
       return {
         state,
-        approvedBy: approvedBy(),
+        approvedBy: decidedBy("approvedBy"),
         startedAt:
           value["startedAt"] === null ? null : readTime(value["startedAt"], "startedAt", issues),
         canStop: value["canStop"] === true,
@@ -132,36 +131,41 @@ function readOutcome(
     case "done":
       return {
         state,
-        approvedBy: approvedBy(),
+        approvedBy: decidedBy("approvedBy"),
         endedAt: endedAt(),
-        receipt: text("receipt"),
+        receiptId: receiptId(),
         undo: readUndo(value["undo"], issues),
       };
     case "failed":
       return {
         state,
-        approvedBy: approvedBy(),
+        approvedBy: decidedBy("approvedBy"),
         endedAt: endedAt(),
-        reason: text("reason"),
+        reason: reason(),
         retry: value["retry"] === null ? null : readLink(value["retry"], "retry", issues),
       };
     case "unknown":
       return {
         state,
-        approvedBy: approvedBy(),
+        approvedBy: decidedBy("approvedBy"),
         checkedAt: readTime(value["checkedAt"], "checkedAt", issues),
-        reason: text("reason"),
+        reason: reason(),
       };
     case "declined":
       return {
         state,
-        declinedBy: readActor(value["declinedBy"], ["person"], "declinedBy", issues),
+        declinedBy: decidedBy("declinedBy"),
         endedAt: endedAt(),
       };
     case "expired":
       return { state, endedAt: endedAt() };
     case "undone":
-      return { state, approvedBy: approvedBy(), endedAt: endedAt(), receipt: text("receipt") };
+      return {
+        state,
+        approvedBy: decidedBy("approvedBy"),
+        endedAt: endedAt(),
+        receiptId: receiptId(),
+      };
   }
 }
 
