@@ -18,7 +18,10 @@ const FAILURES = {
   issuer_mismatch: [400, "The answer did not come from your Archway Console."],
   console_refused: [403, "Archway Console did not sign you in to this app."],
   console_unavailable: [503, "Archway Console could not be reached. Try again in a moment."],
-  store_selection_required: [403, "Choose a store in Archway Console, then try again."],
+  store_selection_required: [
+    403,
+    "Archway Console did not name a store for this app. In Console, set up this app for a store or choose a store, then try again.",
+  ],
   token_refused: [403, "This app did not accept your Archway Console sign-in."],
   token_too_large: [500, "The sign-in answer from Archway Console is too large to keep."],
 } as const;
@@ -254,12 +257,14 @@ export function createConsoleSignIn(options: ConsoleSignInOptions): ConsoleSignI
     const [status, message] = FAILURES[error];
     const headers = responseHeaders(cookies);
     headers.set(CONSOLE_SIGN_IN_ERROR_HEADER, error);
+    // These two refuse the request itself. The person may well be signed in already.
+    const unchanged = error === "cross_origin" || error === "method_not_allowed";
     return page(
       status,
-      "You are not signed in",
+      unchanged ? "Nothing changed" : "You are not signed in",
       message,
       [
-        [`${appOrigin}${returnTo}`, "Try again"],
+        [`${appOrigin}${returnTo}`, unchanged ? "Go to the app" : "Try again"],
         [config.issuer, "Open Archway Console"],
       ],
       headers,

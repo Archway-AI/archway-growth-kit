@@ -499,7 +499,7 @@ describe("callback refuses", () => {
     const refused = await signInFully();
 
     expectRefusal(refused, 403, "store_selection_required");
-    expect(await refused.text()).toContain("Choose a store in Archway Console");
+    expect(await refused.text()).toContain("set up this app for a store or choose a store");
     expect(browser.named("-session-")).toHaveLength(0);
   });
 
@@ -738,6 +738,8 @@ describe("signing out", () => {
 
     expectRefusal(refused, 403, "cross_origin");
     expect(refused.headers.getSetCookie()).toEqual([]);
+    // The person is still signed in, so the page must not say otherwise.
+    expect(await refused.text()).not.toContain("not signed in");
     expect(await read()).not.toBeNull();
   });
 
