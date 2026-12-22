@@ -213,6 +213,10 @@ export function validateAgentAction(value: unknown): ConsoleAgentActionResult {
     createdAt: readTime(value["createdAt"], "createdAt", issues),
     ...readOutcome(state, value, issues),
   };
+  if (action.app === null && action.retry) {
+    issues.push({ path: "retry", message: "Must be null when the action belongs to no app." });
+  }
+
   if (issues.length > 0) return { ok: false, issues: Object.freeze(issues) };
   return { ok: true, action: Object.freeze(action) };
 }

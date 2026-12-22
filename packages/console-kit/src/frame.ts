@@ -65,6 +65,8 @@ export interface ConsoleFrameLinks {
   readonly home: string;
   readonly stores: string;
   readonly attention: string;
+  /** Null when this person may not see the organization's people. */
+  readonly people: string | null;
   /** Null unless the person is an owner or admin. */
   readonly orgSettings: string | null;
   readonly mySettings: string;
@@ -186,6 +188,7 @@ function readLinks(value: unknown, role: ConsoleOrgRole, issues: ConsoleAppValid
     home: readLink(links["home"], "links.home", issues),
     stores: readLink(links["stores"], "links.stores", issues),
     attention: readLink(links["attention"], "links.attention", issues),
+    people: links["people"] === null ? null : readLink(links["people"], "links.people", issues),
     orgSettings,
     mySettings: readLink(links["mySettings"], "links.mySettings", issues),
   });

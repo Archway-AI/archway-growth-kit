@@ -101,10 +101,19 @@ describe("parseAttentionReport", () => {
     expect(read([...good, { ...fields("c"), kind: "reminder" }]).incomplete).toBe(true);
   });
 
-  it("never lets a suggestion take the place of work with the same id", () => {
-    const res = read([suggestion("a", "act_1"), due("a")]);
-    expect(res.items.map((item) => item.kind)).toEqual(["due"]);
-    expect(res.incomplete).toBe(false);
+  it("counts two pieces of work on one record, and one piece sent twice once", () => {
+    const both = read([
+      due("order_42"),
+      request("order_42", "act_9"),
+      suggestion("order_42", "act_8"),
+    ]);
+    const summary = summarizeAttention(both.items);
+    expect([summary.total, summary.requests, summary.suggestions.length]).toEqual([2, 1, 1]);
+    expect(both.incomplete).toBe(false);
+
+    const twice = read([due("a"), due("a")]);
+    expect(summarizeAttention(twice.items).total).toBe(1);
+    expect(twice.incomplete).toBe(false);
   });
 
   it("counts every item of a long list", () => {
@@ -158,9 +167,11 @@ describe("parseAttentionReport", () => {
   it("puts text on one line and rejects text that cannot be read as written", () => {
     const [item] = read([{ ...due("a"), detail: "Two\n  lines" }]).items;
     expect(item?.detail).toBe("Two lines");
-    for (const title of ["", "bell\u0007", "\u200b", "Refund \u202e00.5$"]) {
+    for (const title of ["", "bell\u0007", "next\u0085line", "\u200b", "\u3164", "\u2800 \u2800"]) {
       expect(accepts({ ...due("a"), title }), JSON.stringify(title)).toBe(false);
     }
+    const [refund] = read([{ ...due("a"), title: "Refund \u202e00.5$ \u20682041\u2069" }]).items;
+    expect(refund?.title).toBe("Refund 00.5$ 2041");
     expect(
       accepts({ ...due("a"), title: "\u05e9\u05dc\u05d5\u05dd \ud83d\udc68\u200d\ud83c\udf73" }),
     ).toBe(true);
@@ -188,10 +199,7 @@ describe("parseAttentionReport", () => {
     }
   });
 
-  it("drops a repeated id and refuses a wrong schema", () => {
-    const res = read([due("a"), problem("a")]);
-    expect(res.items.map((item) => item.kind)).toEqual(["due"]);
-    expect(res.incomplete).toBe(true);
+  it("refuses a wrong schema and items that are not a list", () => {
     expect(parseAttentionReport({ schema: "v2", items: [] }, { app: "commerce" }).ok).toBe(false);
     expect(parseAttentionReport({ ...report([]), items: {} }, { app: "commerce" }).ok).toBe(false);
   });
@@ -235,7 +243,7 @@ describe("summarizeAttention", () => {
       parsed("helpdesk", [request("h1", "act_1", "2026-12-21T10:00:00.500Z")]),
       parsed("commerce", [request("c1", "act_1", "2026-12-21T10:00:00Z")]),
       parsed("campaigns", [request("m1", "act_2")]),
-      parsed("attribution", [request("l1", "act_2")]),
+      parsed("attribution", [request("z1", "act_2")]),
     ];
     const expected = summarizeAttention(reports.flat());
 

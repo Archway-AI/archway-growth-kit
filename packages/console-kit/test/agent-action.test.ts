@@ -51,6 +51,10 @@ function accepts(overrides: object, state: ConsoleAgentActionState = "waiting"):
   return validateAgentAction({ ...BASE, ...STATES[state], ...overrides }).ok;
 }
 
+function withAgent(id: string): boolean {
+  return accepts({ agent: { kind: "agent", id } });
+}
+
 describe("validateAgentAction", () => {
   it("accepts an action in each state and returns it unchanged", () => {
     for (const outcome of Object.values(STATES)) {
@@ -110,6 +114,8 @@ describe("validateAgentAction", () => {
 
   it("rejects unsafe links, control characters and email ids", () => {
     expect(accepts({ retry: null }, "failed")).toBe(true);
+    expect(accepts({ app: null, retry: null }, "failed")).toBe(true);
+    expect(accepts({ app: null, retry: "/orders/42" }, "failed")).toBe(false);
     expect(accepts({ retry: "https://example.com/retry" }, "failed")).toBe(false);
     expect(accepts({ retry: "/orders/../admin" }, "failed")).toBe(false);
     expect(accepts({ change: { title: "Refund\u0000" } })).toBe(false);
@@ -117,10 +123,9 @@ describe("validateAgentAction", () => {
   });
 
   it("takes an agent id as its owner wrote it, but not an email address", () => {
-    const withAgent = (id: string) => accepts({ agent: { kind: "agent", id } });
     expect(withAgent("Claude Code")).toBe(true);
     expect(withAgent("x".repeat(128))).toBe(true);
-    for (const id of ["", " ops", "ops@example.com", "ops\u202e", "x".repeat(129)]) {
+    for (const id of ["", " ops", "ops@example.com", "ops\u202e", "a\u2028b", "x".repeat(129)]) {
       expect(withAgent(id), JSON.stringify(id)).toBe(false);
     }
   });

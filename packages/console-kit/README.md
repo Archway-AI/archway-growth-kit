@@ -78,10 +78,11 @@ const { total, byApp, requests, suggestions } = summarizeAttention(items);
 - The app that owns the work reports it. A service that only records agent actions reports an action when it belongs to no app, and leaves the others to their app.
 - A frame and an agent action each carry their `schema` id.
 - `approvedBy` is a person, `"rule"` when a rule allowed the action, or null when nothing approved it. `declinedBy` is a person or `"rule"`. An agent is refused in both, but the kit cannot tell whether a `console:<sub>` belongs to a person. The writer must take the approver from a signed-in session.
-- `receiptId` is the id of the receipt, not a link. `app` is null for an action that belongs to no Archway app.
+- `receiptId` is the id of the receipt, not a link. `app` is null for an action that belongs to no Archway app, and `retry` is then null too.
 - Times are UTC, such as `2026-01-31T09:30:00Z`, with optional milliseconds.
-- Ids match `[A-Za-z0-9._:-]{1,128}`. UUID ids come back in lowercase. A person is `console:<sub>`. An agent id is any 1 to 128 printable characters without `@`.
-- Text comes back on one line. Titles take up to 280 characters, `detail` and `reason` up to 500, and names up to 80. A frame takes up to 64 apps, 500 stores and 100 other organizations.
+- Ids match `[A-Za-z0-9._:-]{1,128}`. UUID ids come back in lowercase. A person is `console:<sub>`. An agent id is 1 to 128 characters without `@`, control characters or invisible characters.
+- Leave out an optional field that has no value. `null` or an empty string there makes the item invalid.
+- Text comes back on one line, without characters that change the reading order. Text that shows nothing is not valid. Titles take up to 280 characters, `detail` and `reason` up to 500, and names up to 80. A frame takes up to 64 apps, 500 stores and 100 other organizations.
 - Links are root-relative paths with an optional query. They take up to 512 characters, no `%` encoding and no fragment. To open an item or retry link, append it to the app's `url`. `new URL(link, url)` would drop the path of the studio address.
 - Frame `links` are paths in Console. The frame has no Console address, so an app uses the one it already has.
 

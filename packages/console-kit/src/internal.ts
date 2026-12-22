@@ -6,10 +6,12 @@ const PERSON_ID_RE = /^console:[A-Za-z0-9._:-]{1,120}$/;
 const UTC_TIME_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{3})?Z$/;
 const LINK_SEGMENT_RE = /^[A-Za-z0-9._~:-]{1,128}$/;
 const LINK_QUERY_RE = /^[A-Za-z0-9._~:,=&+-]*$/;
-/** Characters that reorder the text around them, so a title could read as something else. */
-const BIDI_CONTROL_RE = /[\u202a-\u202e\u2066-\u2069]/;
+/** Characters that change the reading order, so a title could show something else than it says. */
+const DIRECTION_RE = /[\u202a-\u202e\u2066-\u2069]/g;
+/** Characters that Unicode calls letters or symbols but that show nothing. */
+const BLANK_RE = /[\p{Default_Ignorable_Code_Point}\u2800]/gu;
 const VISIBLE_RE = /[\p{L}\p{N}\p{P}\p{S}]/u;
-const AGENT_ID_RE = /^(?!\s)[^\p{C}@]{1,128}(?<!\s)$/u;
+const AGENT_ID_RE = /^(?!\s)[^\p{C}\p{Zl}\p{Zp}@]{1,128}(?<!\s)$/u;
 
 export interface ConsoleAppValidationIssue {
   readonly path: string;
@@ -133,12 +135,12 @@ export function readText(
   maxLength: number,
   issues: ConsoleAppValidationIssue[],
 ): string {
-  const text = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+  const text =
+    typeof value === "string" ? value.replace(DIRECTION_RE, "").trim().replace(/\s+/g, " ") : "";
   if (
     text.length > maxLength ||
-    hasControlChar(text) ||
-    BIDI_CONTROL_RE.test(text) ||
-    !VISIBLE_RE.test(text)
+    /\p{Cc}/u.test(text) ||
+    !VISIBLE_RE.test(text.replace(BLANK_RE, ""))
   ) {
     issues.push({ path, message: `Must be 1 to ${maxLength} printable characters.` });
   }
@@ -223,7 +225,7 @@ export function readActor<K extends ConsoleActorKind>(
           actor["id"],
           AGENT_ID_RE,
           `${path}.id`,
-          "An agent id must be 1 to 128 printable characters without @.",
+          "An agent id must be 1 to 128 characters without @, control or invisible characters.",
           issues,
         );
   return Object.freeze({ kind, id });

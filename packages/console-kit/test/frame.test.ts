@@ -22,6 +22,7 @@ const LINKS = {
   home: "/",
   stores: "/stores",
   attention: "/attention?view=all",
+  people: "/people",
   orgSettings: "/settings/organization",
   mySettings: "/settings/me",
 };
@@ -143,6 +144,12 @@ describe("validateConsoleFrame", () => {
       expect(asRole(role, "/settings/organization"), role).toBe(false);
       expect(asRole(role, null), role).toBe(true);
     }
+  });
+
+  it("takes null for people, but not a missing or absolute link", () => {
+    expect(accepts({ links: { ...LINKS, people: null } })).toBe(true);
+    expect(accepts({ links: { ...LINKS, people: undefined } })).toBe(false);
+    expect(accepts({ links: { ...LINKS, people: "https://example.com" } })).toBe(false);
   });
 
   it("rejects absolute, protocol-relative and traversal links", () => {

@@ -150,34 +150,16 @@ export function parseAttentionReport(
   }
   if (issues.length > 0) return { ok: false, issues: Object.freeze(issues) };
 
-  const entries = Array.from(value["items"] as unknown[], (entry, index) => ({ entry, index }));
-  const isSuggestion = ({ entry }: { entry: unknown }) =>
-    isPlainRecord(entry) && entry["kind"] === "suggestion";
-  const ids = new Set<string>();
-  const readItems = (list: typeof entries) =>
-    list.flatMap(({ entry, index }) => {
-      const path = `items[${index}]`;
-      const found: ConsoleAppValidationIssue[] = [];
-      const item = readItem(entry, path, found);
-      if (item && ids.has(item.id)) {
-        found.push({ path: `${path}.id`, message: `"${item.id}" is listed twice.` });
-      }
-      issues.push(...found);
-      if (!item || found.length > 0) return [];
-      ids.add(item.id);
-      return [Object.freeze({ ...item, app })];
-    });
-
-  // Counted items are read first, so a suggestion with the same id cannot take their place.
-  const countedEntries = entries.filter((entry) => !isSuggestion(entry));
-  const counted = readItems(countedEntries);
-  const suggestions = readItems(entries.filter(isSuggestion));
-  return {
-    ok: true,
-    items: Object.freeze([...counted, ...suggestions]),
-    incomplete: counted.length < countedEntries.length,
-    issues: Object.freeze(issues),
-  };
+  let incomplete = false;
+  const items = Array.from(value["items"] as unknown[]).flatMap((entry, index) => {
+    const found: ConsoleAppValidationIssue[] = [];
+    const item = readItem(entry, `items[${index}]`, found);
+    if (item && found.length === 0) return [Object.freeze({ ...item, app })];
+    issues.push(...found);
+    incomplete ||= !(isPlainRecord(entry) && entry["kind"] === "suggestion");
+    return [];
+  });
+  return { ok: true, items: Object.freeze(items), incomplete, issues: Object.freeze(issues) };
 }
 
 function compareText(a: string, b: string): number {
