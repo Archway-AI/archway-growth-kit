@@ -4,14 +4,17 @@ Zero-runtime-dependency, framework-agnostic Apache-2.0 primitives for the Archwa
 
 ## Parts
 
-| Import                            | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@archwayai/console-kit`          | Full re-export of all five modules below.                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `@archwayai/console-kit/manifest` | `archway.console-app.v1` strict manifest validation (`validateConsoleAppManifest`), server-side pinned app allowlist (`createPinnedAppRegistry`) sorted by `launcherOrder`, traversal-safe deep-link resolution (`resolveAppDeepLink`), canonical slug constants, and multi-store OAuth scope helpers (`buildStoreScope`/`parseStoreScope`).                                                                                                        |
-| `@archwayai/console-kit/oidc`     | Hardened RS256-only JWKS & OIDC JWT verifier (`createConsoleOidcVerifier`), DNS-pinned SSRF-safe `pinnedJwksFetch`, `validateConsoleOidcConfig`, `mapConsoleRole`, `assertUnambiguousAdminAuthMode`, `rejectDualCredentials`, and `extractBearerToken`.                                                                                                                                                                                             |
-| `@archwayai/console-kit/s2s`      | Uniform Console-to-App Tier 2 HMAC-SHA256 request signing and verification (`signConsoleS2sRequest`, `verifyConsoleS2sRequest`), strict canonical Base64 secret decoding, workspace header guard (`extractWorkspaceHeader`), and `createMemoryNonceStore`.                                                                                                                                                                                          |
-| `@archwayai/console-kit/http`     | Lowercase UUID canonicalization (`normalizeUuidLower`), non-public IP blocklist (`isBlockedIpAddress`), strict canonical HTTPS URL validation (`parseStrictCanonicalHttpsUrl`), DNS-pinned lookup (`createPinnedLookup`), admin response headers (`applyAdminResponseHeaders`), Node HTTP keep-alive hardening (`hardenNodeHttpServer`), CSRF origin guard (`isCrossOriginBrowserMutation`), and CSP script hashing (`computeInlineScriptCspHash`). |
-| `@archwayai/console-kit/testing`  | Ephemeral in-memory RS256 test Identity Provider (`createConsoleTestIdp`) and reusable `archway.console-app.v1` compliance runner (`runConsoleAppConformanceSuite`).                                                                                                                                                                                                                                                                                |
+| Import                                | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@archwayai/console-kit`              | Full re-export of all eight modules below.                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `@archwayai/console-kit/manifest`     | `archway.console-app.v1` strict manifest validation (`validateConsoleAppManifest`), server-side pinned app allowlist (`createPinnedAppRegistry`) sorted by `launcherOrder`, traversal-safe deep-link resolution (`resolveAppDeepLink`), canonical slug constants, and multi-store OAuth scope helpers (`buildStoreScope`/`parseStoreScope`).                                                                                                        |
+| `@archwayai/console-kit/frame`        | `archway.console-frame.v1`, the data behind every app's frame: organization, apps, stores, attention totals and links (`validateConsoleFrame`).                                                                                                                                                                                                                                                                                                     |
+| `@archwayai/console-kit/attention`    | `archway.console-attention.v1`, the items an app reports (`parseAttentionReport`), and the one place that merges and counts them (`summarizeAttention`).                                                                                                                                                                                                                                                                                            |
+| `@archwayai/console-kit/agent-action` | `archway.console-agent-action.v1`, one action that an agent asked for or took, with its state (`validateAgentAction`).                                                                                                                                                                                                                                                                                                                              |
+| `@archwayai/console-kit/oidc`         | Hardened RS256-only JWKS & OIDC JWT verifier (`createConsoleOidcVerifier`), DNS-pinned SSRF-safe `pinnedJwksFetch`, `validateConsoleOidcConfig`, `mapConsoleRole`, `assertUnambiguousAdminAuthMode`, `rejectDualCredentials`, and `extractBearerToken`.                                                                                                                                                                                             |
+| `@archwayai/console-kit/s2s`          | Uniform Console-to-App Tier 2 HMAC-SHA256 request signing and verification (`signConsoleS2sRequest`, `verifyConsoleS2sRequest`), strict canonical Base64 secret decoding, workspace header guard (`extractWorkspaceHeader`), and `createMemoryNonceStore`.                                                                                                                                                                                          |
+| `@archwayai/console-kit/http`         | Lowercase UUID canonicalization (`normalizeUuidLower`), non-public IP blocklist (`isBlockedIpAddress`), strict canonical HTTPS URL validation (`parseStrictCanonicalHttpsUrl`), DNS-pinned lookup (`createPinnedLookup`), admin response headers (`applyAdminResponseHeaders`), Node HTTP keep-alive hardening (`hardenNodeHttpServer`), CSRF origin guard (`isCrossOriginBrowserMutation`), and CSP script hashing (`computeInlineScriptCspHash`). |
+| `@archwayai/console-kit/testing`      | Ephemeral in-memory RS256 test Identity Provider (`createConsoleTestIdp`) and reusable `archway.console-app.v1` compliance runner (`runConsoleAppConformanceSuite`).                                                                                                                                                                                                                                                                                |
 
 ## Example
 
@@ -48,6 +51,29 @@ export async function authenticateRequest(headers: Headers) {
 
 const responseHeaders = applyAdminResponseHeaders(new Headers());
 ```
+
+## Frame, attention and agent actions
+
+Console writes the frame. Each app reports its own attention items. The service that records agent actions writes them. All three validators refuse unknown fields.
+
+```ts
+import { parseAttentionReport, summarizeAttention } from "@archwayai/console-kit/attention";
+
+// `answers` holds one entry for each app you asked: its slug and the parsed JSON body.
+const items = answers.flatMap(({ app, body }) => {
+  const report = parseAttentionReport(body, { app });
+  return report.ok ? report.items : [];
+});
+const { total, byApp, requests, suggestions } = summarizeAttention(items);
+```
+
+- An app answers with `{ schema, items }` and does not name itself. Pass the slug of the app you asked. One bad item rejects the whole answer.
+- An item counts once. The key is `actionId` when the item has one, and otherwise the app and `id`. The report with the earliest `since` wins, then the lowest app slug. A suggestion never counts.
+- A frame and an agent action each carry their `schema` id.
+- Times are UTC, such as `2026-01-31T09:30:00Z`, with optional milliseconds.
+- Ids match `[A-Za-z0-9._:-]{1,128}`, so an email address is not an id. UUID ids come back in lowercase. A person is `console:<sub>`.
+- Links are root-relative paths with an optional query. They take no `%` encoding and no fragment. To open an item or retry link, append it to the app's `url`. `new URL(link, url)` would drop the path of the studio address.
+- Frame `links` are paths in Console. The frame has no Console address, so an app uses the one it already has.
 
 ## Security guarantees
 

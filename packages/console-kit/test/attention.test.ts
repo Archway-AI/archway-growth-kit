@@ -172,13 +172,13 @@ describe("summarizeAttention", () => {
       parsed("helpdesk", [request("h1", "act_1", "2026-12-21T10:00:00.500Z")]),
       parsed("commerce", [request("c1", "act_1", "2026-12-21T10:00:00Z")]),
       parsed("campaigns", [request("m1", "act_2")]),
-      parsed("action-ledger", [request("l1", "act_2")]),
+      parsed("attribution", [request("l1", "act_2")]),
     ];
     const expected = summarizeAttention(reports.flat());
 
     expect(expected.total).toBe(2);
     expect(expected.requests).toBe(2);
-    expect(expected.byApp).toEqual({ commerce: 1, "action-ledger": 1 });
+    expect(expected.byApp).toEqual({ commerce: 1, attribution: 1 });
     for (const order of permutations(reports)) {
       expect(summarizeAttention(order.flat())).toEqual(expected);
     }
