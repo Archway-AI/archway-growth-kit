@@ -142,22 +142,29 @@ function open<T>(keys: readonly SealingKey[], name: string, value: string): T | 
 
 /** A path on the app's own origin, or null. */
 function readReturnPath(value: string | null, origin: string): string | null {
-  if (value === null || value.length > MAX_RETURN_PATH || !RETURN_PATH_RE.test(value)) return null;
+  if (value === null || !RETURN_PATH_RE.test(value)) return null;
   const url = new URL(value, origin);
   // "/.//host" normalizes to "//host", and a router may decode "%2f" into a slash.
   if (url.origin !== origin || url.pathname.startsWith("//") || /%2f|%5c/i.test(url.pathname)) {
     return null;
   }
-  return `${url.pathname}${url.search}${url.hash}`;
+  const path = `${url.pathname}${url.search}${url.hash}`;
+  // Measured after percent-encoding, because this is the text the pending cookie holds.
+  return path.length > MAX_RETURN_PATH ? null : path;
 }
 
+/**
+ * Names and values are read exactly. `trim` would also remove U+00A0. A browser lets a sibling
+ * subdomain set a cookie named U+00A0 plus `__Host-...`, which would then pass for this host's own.
+ */
 function readCookies(request: Request): ReadonlyMap<string, string> {
   const cookies = new Map<string, string>();
   for (const part of (request.headers.get("cookie") ?? "").split(";")) {
-    const separator = part.indexOf("=");
+    const pair = part.replace(/^[ \t]+/, "");
+    const separator = pair.indexOf("=");
     if (separator === -1) continue;
-    const name = part.slice(0, separator).trim();
-    if (!cookies.has(name)) cookies.set(name, part.slice(separator + 1).trim());
+    const name = pair.slice(0, separator);
+    if (!cookies.has(name)) cookies.set(name, pair.slice(separator + 1));
   }
   return cookies;
 }

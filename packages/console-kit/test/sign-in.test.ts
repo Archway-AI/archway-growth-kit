@@ -353,6 +353,7 @@ describe("returnTo", () => {
     "data:text/html,hello",
     "",
     `/${"a".repeat(2_000)}`,
+    `/${"\u8a55".repeat(350)}`,
   ])("sends the person home instead of %j", async (returnTo) => {
     const { signInFully } = setup({ homePath: "/start-here" });
 
@@ -409,6 +410,18 @@ describe("callback refuses", () => {
 
     expectRefusal(refused, 400, "state_unknown");
     expect(victim.provider.tokenRequests).toHaveLength(0);
+  });
+
+  it("a pending cookie that a sibling subdomain planted under a look-alike name", async () => {
+    const attacker = setup();
+    const url = await attacker.begin();
+    const [name] = attacker.browser.named("-signin-");
+    const cookie = `\u00a0${name}=${attacker.browser.cookies.get(name!)}`;
+
+    const response = await attacker.signIn.callback(new Request(url, { headers: { cookie } }));
+
+    expectRefusal(response, 400, "state_unknown");
+    expect(attacker.provider.tokenRequests).toHaveLength(0);
   });
 
   it("a changed pending cookie", async () => {
@@ -673,6 +686,15 @@ describe("reading the session", () => {
     expect(await readWith(`${name}=${value.slice(0, -4)}`)).toBeNull();
     expect(await readWith(`${name}=${value}A`)).toBeNull();
     expect(await readWith(`${name}=${value}.more`)).toBeNull();
+  });
+
+  it("ignores a look-alike name that a sibling subdomain can set", async () => {
+    const { name, value } = await signedIn();
+
+    expect(await readWith(`other=1; ${name}=${value}`)).not.toBeNull();
+    expect(await readWith(`\u00a0${name}=${value}`)).toBeNull();
+    expect(await readWith(`other=1; \u00a0${name}=${value}`)).toBeNull();
+    expect(await readWith(`${name}\u00a0=${value}`)).toBeNull();
   });
 
   it("opens cookies sealed with an older key and refuses an unknown one", async () => {

@@ -94,13 +94,14 @@ const { total, byApp, requests, suggestions } = summarizeAttention(items);
 A person who is signed in to Console opens an app and is in, with nothing to paste. The app runs the authorization code flow with PKCE, `state` and one resource. It holds no client secret. The access token stays on the app's server, sealed in a cookie that page scripts cannot read.
 
 ```ts
-import { validateConsoleOidcConfig } from "@archwayai/console-kit/oidc";
+import { consoleOidcMode, validateConsoleOidcConfig } from "@archwayai/console-kit/oidc";
 import { createConsoleSignIn } from "@archwayai/console-kit/sign-in";
 
-// An app with no Console settings keeps `signIn` null and works as before.
-const oidc = env.CONSOLE_OIDC_ISSUER
-  ? validateConsoleOidcConfig(env, { storeScope: "required", allowedRoles: ["owner", "admin"] })
-  : null;
+// Until CONSOLE_OIDC_ENABLED is "true", `signIn` is null and the app works as before.
+const oidc =
+  consoleOidcMode(env) === "off"
+    ? null
+    : validateConsoleOidcConfig(env, { storeScope: "required", allowedRoles: ["owner", "admin"] });
 if (oidc && !oidc.ok) throw new Error(oidc.error);
 
 export const signIn = oidc
@@ -112,7 +113,19 @@ export const signIn = oidc
   : null;
 ```
 
-Route the four handlers when `signIn` is there. They take a web `Request` and answer a `Response`. In Next.js, where `off` answers 404:
+| Setting                            | Value                                                                                                                                           |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONSOLE_OIDC_ENABLED`             | `true` turns sign-in on. Leave it out, or set `false`, to keep it off.                                                                          |
+| `CONSOLE_OIDC_ISSUER`              | Console's origin, such as `https://console.example.com`, with no path or slash at the end.                                                      |
+| `CONSOLE_OIDC_AUDIENCE`            | The app's resource address, exactly as Console has it.                                                                                          |
+| `CONSOLE_OIDC_CLIENT_ID`           | The client id Console gave the app.                                                                                                             |
+| `CONSOLE_OIDC_STORE_BINDINGS_JSON` | Which of the app's tenants each store is: `[{ "orgId", "storeId", "tenantId" }]`. Needed when `storeScope` is `"required"`.                     |
+| `CONSOLE_OIDC_JWKS_URL`            | Optional. Where Console's signing keys are, on the issuer's origin.                                                                             |
+| `CONSOLE_OIDC_ALLOW_LOOPBACK_HTTP` | Local development only. `true` allows `http://localhost` and `http://127.0.0.1`, each with a port, in the addresses above and in `redirectUri`. |
+
+`console_oidc_unconfigured` means one of these is missing or not in the form above.
+
+Route the handlers when `signIn` is there. They take a web `Request` and answer a `Response`. In Next.js, where `off` answers 404:
 
 ```ts
 const off = () => new Response(null, { status: 404 });
@@ -125,14 +138,21 @@ In a plain Node server:
 
 ```ts
 createServer(async (req, res) => {
-  const request = new Request(`https://reviews.example.com${req.url}`, {
-    method: req.method,
-    headers: req.headers as Record<string, string>,
-  });
-  const response = await route(request); // your router, which calls the handlers
-  res.statusCode = response.status;
-  res.setHeaders(response.headers); // keeps each Set-Cookie header apart
-  res.end(await response.text());
+  try {
+    const request = new Request(`https://reviews.example.com${req.url}`, {
+      method: req.method,
+      headers: req.headers as Record<string, string>,
+    });
+    const response = await route(request); // your router, which calls the handlers
+    const body = await response.text();
+    res.statusCode = response.status;
+    res.setHeaders(response.headers); // keeps each Set-Cookie header apart
+    res.end(body);
+  } catch (error) {
+    // `new Request` throws on some methods, such as TRACE. Uncaught, one request stops the server.
+    console.error(error);
+    res.writeHead(500).end();
+  }
 });
 ```
 
@@ -157,7 +177,7 @@ An app that has to open before there is a store, such as for first-time setup, u
 | Two tabs at once             | Each attempt has its own cookie for ten minutes. Both finish, in either order. The newest four attempts are kept.                                                                                                                                                                                                       |
 | Back or reload after sign-in | The attempt is used up. A person who has a session goes to `homePath`. Nothing from the address is used.                                                                                                                                                                                                                |
 | Expiry                       | The session ends when the token does, at most an hour. There is no refresh token. The app starts again, and the person, still signed in to Console, comes straight back.                                                                                                                                                |
-| `returnTo`                   | A path on the app's own origin, up to 1024 characters. Anything else becomes `homePath`.                                                                                                                                                                                                                                |
+| `returnTo`                   | A path on the app's own origin, up to 1024 characters once percent-encoded. Anything else becomes `homePath`.                                                                                                                                                                                                           |
 | `store_id`                   | Sent on to Console as a request for that store. The store the app uses is `principal.storeId`, from the token. Do not start again only because the two differ.                                                                                                                                                          |
 | A change from another origin | `read` answers null for anything but GET, HEAD and OPTIONS unless the request comes from the app's own origin. If you build the `Request` yourself, give it the real method and headers.                                                                                                                                |
 | Sign-out                     | POST from the app's own origin. It ends the session in this app and shows a signed-out page. It does not redirect to a page that would sign the person straight back in, and it does not sign them out of Console.                                                                                                      |
@@ -176,6 +196,7 @@ const frame =
     ? await fetchConsoleFrame({
         consoleUrl: oidc.config.issuer,
         accessToken: session.accessToken,
+        allowLoopbackHttp: oidc.config.allowLoopbackHttp,
       })
     : null;
 // null: draw the app's own menu.
