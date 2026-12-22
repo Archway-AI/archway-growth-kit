@@ -140,12 +140,16 @@ describe("parseAttentionReport", () => {
     const legal: ConsoleAttentionReportItem = base;
     // @ts-expect-error nothing waits for a suggestion, so it has no due
     const dated: ConsoleAttentionReportItem = { ...base, due: SINCE };
+    const nagging = { ...base, due: SINCE };
+    // @ts-expect-error a suggestion has no due, even when it arrives through a variable
+    const held: ConsoleAttentionReportItem = nagging;
     const wide = { ...fields("a"), kind: "due" as const, due: SINCE, actionId: "act_1" };
     // @ts-expect-error a due item has no actionId, even when it arrives through a variable
     const linked: ConsoleAttentionReportItem = wide;
 
     expect(accepts(legal)).toBe(true);
     expect(accepts(dated)).toBe(false);
+    expect(accepts(held)).toBe(false);
     expect(accepts(linked)).toBe(false);
   });
 });
@@ -182,6 +186,16 @@ describe("summarizeAttention", () => {
     for (const order of permutations(reports)) {
       expect(summarizeAttention(order.flat())).toEqual(expected);
     }
+  });
+
+  it("lets an earlier suggestion stand for a later request for the same action", () => {
+    const items = [
+      ...parsed("commerce", [suggestion("c1", "act_1")]),
+      ...parsed("helpdesk", [request("h1", "act_1", "2026-12-21T11:00:00Z")]),
+    ];
+    const summary = summarizeAttention(items);
+    expect(summary.items.map((item) => item.kind)).toEqual(["suggestion"]);
+    expect([summary.total, summary.requests, summary.suggestions]).toEqual([0, 0, 1]);
   });
 
   it("keeps the same id from two apps apart, and counts an app named constructor", () => {

@@ -164,6 +164,9 @@ describe("validateConsoleFrame", () => {
     expect(acceptsApp({ storeScope: "all" })).toBe(false);
     expect(accepts({ stores: [{ ...NORTH, host: "other" }, SOUTH] })).toBe(false);
     expect(accepts({ stores: [{ ...NORTH, name: "No\u0007rth" }, SOUTH] })).toBe(false);
-    expect(validateConsoleFrame(JSON.parse('{"__proto__": {}}')).ok).toBe(false);
+    expect(accepts(JSON.parse('{"__proto__": {}}'))).toBe(false);
+    expect(
+      accepts({ links: JSON.parse(`{"__proto__": {}, ${JSON.stringify(LINKS).slice(1)}`) }),
+    ).toBe(false);
   });
 });
