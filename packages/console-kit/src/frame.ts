@@ -8,7 +8,6 @@ import {
   readMatch,
   readRecord,
   readText,
-  rejectExtraKeys,
   rejectRepeats,
   type ConsoleAppValidationIssue,
 } from "./internal.ts";
@@ -22,6 +21,8 @@ import {
 } from "./manifest.ts";
 
 export const CONSOLE_FRAME_SCHEMA_ID = "archway.console-frame.v1" as const;
+
+const MAX_APPS = 64;
 
 export const CONSOLE_APP_GROUPS = ["sell", "engage", "data", "run"] as const;
 export type ConsoleAppGroup = (typeof CONSOLE_APP_GROUPS)[number];
@@ -55,6 +56,8 @@ export interface ConsoleFrameStore {
 export interface ConsoleFrameAttention {
   readonly total: number;
   readonly byApp: Readonly<Record<string, number>>;
+  /** Apps that could not be read, or not in full, so `total` may be too low. */
+  readonly incomplete: readonly string[];
 }
 
 /** Root-relative paths in Console. An app joins them to the Console address it already has. */
@@ -83,7 +86,7 @@ export type ConsoleFrameResult =
   | { readonly ok: false; readonly issues: readonly ConsoleAppValidationIssue[] };
 
 function readOrg(value: unknown, path: string, issues: ConsoleAppValidationIssue[]) {
-  const org = readRecord(value, path, ["id", "name", "role"], issues);
+  const org = readRecord(value, path, issues);
   return Object.freeze<ConsoleFrameOrg>({
     id: readId(org["id"], `${path}.id`, issues),
     name: readText(org["name"], `${path}.name`, 80, issues),
@@ -97,12 +100,7 @@ function readApp(
   allowLoopbackHttp: boolean,
   issues: ConsoleAppValidationIssue[],
 ) {
-  const app = readRecord(
-    value,
-    path,
-    ["slug", "name", "url", "group", "storeScope", "storeIds"],
-    issues,
-  );
+  const app = readRecord(value, path, issues);
   const storeIds = readList(app["storeIds"], `${path}.storeIds`, 500, issues).map((id, index) =>
     readId(id, `${path}.storeIds[${index}]`, issues),
   );
@@ -119,7 +117,7 @@ function readApp(
 }
 
 function readStore(value: unknown, path: string, issues: ConsoleAppValidationIssue[]) {
-  const store = readRecord(value, path, ["id", "name", "host"], issues);
+  const store = readRecord(value, path, issues);
   return Object.freeze<ConsoleFrameStore>({
     id: readId(store["id"], `${path}.id`, issues),
     name: readText(store["name"], `${path}.name`, 80, issues),
@@ -138,7 +136,7 @@ function readAttention(
   appSlugs: ReadonlySet<string>,
   issues: ConsoleAppValidationIssue[],
 ) {
-  const attention = readRecord(value, "attention", ["total", "byApp"], issues);
+  const attention = readRecord(value, "attention", issues);
   const total = readCount(attention["total"], "attention.total", issues);
   const rawByApp = attention["byApp"];
   if (!isPlainRecord(rawByApp)) {
@@ -154,19 +152,29 @@ function readAttention(
   if (total !== counts.reduce((sum, [, count]) => sum + count, 0)) {
     issues.push({ path: "attention.total", message: "Must equal the sum of byApp." });
   }
+  const incomplete = readList(
+    attention["incomplete"],
+    "attention.incomplete",
+    MAX_APPS,
+    issues,
+  ).map((slug, index) => {
+    const path = `attention.incomplete[${index}]`;
+    const app = readMatch(slug, APP_SLUG_RE, path, "Must be an app slug.", issues);
+    if (app && !appSlugs.has(app)) {
+      issues.push({ path, message: "Names an app that is not listed." });
+    }
+    return app;
+  });
+  rejectRepeats(incomplete, (index) => `attention.incomplete[${index}]`, issues);
   return Object.freeze<ConsoleFrameAttention>({
     total,
     byApp: Object.freeze(Object.fromEntries(counts)),
+    incomplete: Object.freeze(incomplete),
   });
 }
 
 function readLinks(value: unknown, role: ConsoleOrgRole, issues: ConsoleAppValidationIssue[]) {
-  const links = readRecord(
-    value,
-    "links",
-    ["home", "stores", "attention", "orgSettings", "mySettings"],
-    issues,
-  );
+  const links = readRecord(value, "links", issues);
   const orgSettings =
     links["orgSettings"] === null
       ? null
@@ -192,12 +200,6 @@ export function validateConsoleFrame(
     return { ok: false, issues: [{ path: "", message: "Frame must be a JSON object." }] };
   }
   const issues: ConsoleAppValidationIssue[] = [];
-  rejectExtraKeys(
-    value,
-    new Set(["schema", "org", "otherOrgs", "apps", "stores", "attention", "links"]),
-    "",
-    issues,
-  );
   if (value["schema"] !== CONSOLE_FRAME_SCHEMA_ID) {
     issues.push({ path: "schema", message: `schema must equal "${CONSOLE_FRAME_SCHEMA_ID}".` });
   }
@@ -220,7 +222,7 @@ export function validateConsoleFrame(
     issues,
   );
   const allowLoopbackHttp = options.allowLoopbackHttp === true;
-  const apps = readList(value["apps"], "apps", 64, issues).map((entry, index) =>
+  const apps = readList(value["apps"], "apps", MAX_APPS, issues).map((entry, index) =>
     readApp(entry, `apps[${index}]`, allowLoopbackHttp, issues),
   );
   rejectRepeats(

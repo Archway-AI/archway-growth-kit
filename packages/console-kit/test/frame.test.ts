@@ -35,7 +35,7 @@ function sampleFrame(overrides: Record<string, unknown> = {}): Record<string, un
     otherOrgs: [{ id: "org_other", name: "Other Goods", role: "viewer" }],
     apps: [COMMERCE, CAMPAIGNS],
     stores: [NORTH, SOUTH],
-    attention: { total: 3, byApp: { commerce: 1, campaigns: 2 } },
+    attention: { total: 3, byApp: { commerce: 1, campaigns: 2 }, incomplete: [] },
     links: LINKS,
     ...overrides,
   };
@@ -47,6 +47,10 @@ function accepts(overrides: Record<string, unknown>): boolean {
 
 function acceptsApp(overrides: Record<string, unknown>): boolean {
   return accepts({ apps: [{ ...COMMERCE, ...overrides }, CAMPAIGNS] });
+}
+
+function acceptsAttention(total: number, byApp: object, incomplete: unknown = []): boolean {
+  return accepts({ attention: { total, byApp, incomplete } });
 }
 
 function asRole(role: string, orgSettings: string | null): boolean {
@@ -80,20 +84,27 @@ describe("validateConsoleFrame", () => {
     );
     const { total, byApp } = summarizeAttention(report.ok ? report.items : []);
     expect(total).toBe(1);
-    expect(accepts({ attention: { total, byApp } })).toBe(true);
+    expect(acceptsAttention(total, byApp)).toBe(true);
   });
 
   it("rejects a total that differs from the sum of byApp", () => {
-    expect(accepts({ attention: { total: 4, byApp: { commerce: 1, campaigns: 2 } } })).toBe(false);
-    expect(accepts({ attention: { total: 0, byApp: {} } })).toBe(true);
-    expect(accepts({ attention: { total: -1, byApp: { commerce: -1 } } })).toBe(false);
-    expect(accepts({ attention: { total: 1.5, byApp: { commerce: 1.5 } } })).toBe(false);
+    expect(acceptsAttention(4, { commerce: 1, campaigns: 2 })).toBe(false);
+    expect(acceptsAttention(0, {})).toBe(true);
+    expect(acceptsAttention(-1, { commerce: -1 })).toBe(false);
+    expect(acceptsAttention(1.5, { commerce: 1.5 })).toBe(false);
   });
 
   it("rejects a byApp entry for an app that is not listed", () => {
-    expect(accepts({ attention: { total: 1, byApp: { helpdesk: 1 } } })).toBe(false);
+    expect(acceptsAttention(1, { helpdesk: 1 })).toBe(false);
     const byApp = JSON.parse('{"__proto__": 1}');
-    expect(accepts({ attention: { total: 1, byApp } })).toBe(false);
+    expect(acceptsAttention(1, byApp)).toBe(false);
+  });
+
+  it("names the apps whose count may be too low", () => {
+    expect(acceptsAttention(1, { commerce: 1 }, ["campaigns"])).toBe(true);
+    expect(acceptsAttention(1, { commerce: 1 }, ["helpdesk"])).toBe(false);
+    expect(acceptsAttention(1, { commerce: 1 }, ["campaigns", "campaigns"])).toBe(false);
+    expect(accepts({ attention: { total: 1, byApp: { commerce: 1 } } })).toBe(false);
   });
 
   it("rejects an unknown store id", () => {
@@ -157,16 +168,15 @@ describe("validateConsoleFrame", () => {
     expect(validateConsoleFrame(local, { allowLoopbackHttp: true }).ok).toBe(true);
   });
 
-  it("rejects unknown fields, unknown values and control characters", () => {
-    expect(accepts({ theme: "dark" })).toBe(false);
-    expect(acceptsApp({ color: "teal" })).toBe(false);
+  it("ignores fields it does not know", () => {
+    const input = sampleFrame({ theme: "dark", apps: [{ ...COMMERCE, color: "teal" }, CAMPAIGNS] });
+    expect(validateConsoleFrame(input)).toEqual({ ok: true, frame: sampleFrame() });
+  });
+
+  it("rejects unknown values and control characters", () => {
     expect(acceptsApp({ group: "growth" })).toBe(false);
     expect(acceptsApp({ storeScope: "all" })).toBe(false);
     expect(accepts({ stores: [{ ...NORTH, host: "other" }, SOUTH] })).toBe(false);
     expect(accepts({ stores: [{ ...NORTH, name: "No\u0007rth" }, SOUTH] })).toBe(false);
-    expect(accepts(JSON.parse('{"__proto__": {}}'))).toBe(false);
-    expect(
-      accepts({ links: JSON.parse(`{"__proto__": {}, ${JSON.stringify(LINKS).slice(1)}`) }),
-    ).toBe(false);
   });
 });

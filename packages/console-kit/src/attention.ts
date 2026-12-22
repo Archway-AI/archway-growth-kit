@@ -4,13 +4,10 @@ import {
   readChoice,
   readId,
   readLink,
-  readList,
   readMatch,
   readNullableId,
   readText,
   readTime,
-  rejectExtraKeys,
-  rejectRepeats,
   type ConsoleActorRef,
   type ConsoleAppValidationIssue,
 } from "./internal.ts";
@@ -70,25 +67,25 @@ export interface ConsoleAttentionReport {
 }
 
 export type ConsoleAttentionReportResult =
-  | { readonly ok: true; readonly items: readonly ConsoleAttentionItem[] }
+  | {
+      readonly ok: true;
+      readonly items: readonly ConsoleAttentionItem[];
+      /** True when an item that counts was dropped, so this app's number is too low. */
+      readonly incomplete: boolean;
+      /** Why each dropped item was dropped. */
+      readonly issues: readonly ConsoleAppValidationIssue[];
+    }
   | { readonly ok: false; readonly issues: readonly ConsoleAppValidationIssue[] };
 
 export interface ConsoleAttentionSummary {
-  /** Each item once, oldest first. Suggestions are included. */
+  /** Everything that counts, each item once, oldest first. */
   readonly items: readonly ConsoleAttentionItem[];
+  /** Not counted, oldest first. */
+  readonly suggestions: readonly ConsoleAttentionItem[];
   readonly total: number;
   readonly byApp: Readonly<Record<string, number>>;
   readonly requests: number;
-  readonly suggestions: number;
 }
-
-const ITEM_KEYS = ["kind", "id", "storeId", "title", "detail", "since", "link"];
-const KIND_KEYS: Readonly<Record<ConsoleAttentionKind, ReadonlySet<string>>> = {
-  due: new Set([...ITEM_KEYS, "due"]),
-  problem: new Set([...ITEM_KEYS, "due"]),
-  request: new Set([...ITEM_KEYS, "actionId", "from", "due"]),
-  suggestion: new Set([...ITEM_KEYS, "actionId", "from"]),
-};
 
 function readItem(
   value: unknown,
@@ -101,12 +98,11 @@ function readItem(
   }
   const kind = readChoice(value["kind"], CONSOLE_ATTENTION_KINDS, `${path}.kind`, issues);
   if (kind === undefined) return undefined;
-  rejectExtraKeys(value, KIND_KEYS[kind], path, issues);
 
   const fields = {
     id: readId(value["id"], `${path}.id`, issues),
     storeId: readNullableId(value["storeId"], `${path}.storeId`, issues),
-    title: readText(value["title"], `${path}.title`, 160, issues),
+    title: readText(value["title"], `${path}.title`, 280, issues),
     ...(value["detail"] !== undefined
       ? { detail: readText(value["detail"], `${path}.detail`, 500, issues) }
       : {}),
@@ -133,8 +129,9 @@ function readItem(
 }
 
 /**
- * Validates one app's `archway.console-attention.v1` answer and stamps `app` on each item. Pass the
- * slug of the app you asked, so that an app cannot report work for another app.
+ * Reads one app's `archway.console-attention.v1` answer and stamps `app` on each item. Pass the slug
+ * of the app you asked, so that an app cannot report work for another app. An item that is not
+ * valid is dropped and the others are kept.
  */
 export function parseAttentionReport(
   value: unknown,
@@ -145,23 +142,41 @@ export function parseAttentionReport(
   }
   const issues: ConsoleAppValidationIssue[] = [];
   const app = readMatch(options.app, APP_SLUG_RE, "app", "app must be an app slug.", issues);
-  rejectExtraKeys(value, new Set(["schema", "items"]), "", issues);
   if (value["schema"] !== CONSOLE_ATTENTION_SCHEMA_ID) {
     issues.push({ path: "schema", message: `schema must equal "${CONSOLE_ATTENTION_SCHEMA_ID}".` });
   }
-  const items = readList(value["items"], "items", 500, issues).map((entry, index) =>
-    readItem(entry, `items[${index}]`, issues),
-  );
-  rejectRepeats(
-    items.map((item) => item?.id ?? ""),
-    (index) => `items[${index}].id`,
-    issues,
-  );
-
+  if (!Array.isArray(value["items"])) {
+    issues.push({ path: "items", message: "Must be an array." });
+  }
   if (issues.length > 0) return { ok: false, issues: Object.freeze(issues) };
+
+  const entries = Array.from(value["items"] as unknown[], (entry, index) => ({ entry, index }));
+  const isSuggestion = ({ entry }: { entry: unknown }) =>
+    isPlainRecord(entry) && entry["kind"] === "suggestion";
+  const ids = new Set<string>();
+  const readItems = (list: typeof entries) =>
+    list.flatMap(({ entry, index }) => {
+      const path = `items[${index}]`;
+      const found: ConsoleAppValidationIssue[] = [];
+      const item = readItem(entry, path, found);
+      if (item && ids.has(item.id)) {
+        found.push({ path: `${path}.id`, message: `"${item.id}" is listed twice.` });
+      }
+      issues.push(...found);
+      if (!item || found.length > 0) return [];
+      ids.add(item.id);
+      return [Object.freeze({ ...item, app })];
+    });
+
+  // Counted items are read first, so a suggestion with the same id cannot take their place.
+  const countedEntries = entries.filter((entry) => !isSuggestion(entry));
+  const counted = readItems(countedEntries);
+  const suggestions = readItems(entries.filter(isSuggestion));
   return {
     ok: true,
-    items: Object.freeze(items.flatMap((item) => (item ? [Object.freeze({ ...item, app })] : []))),
+    items: Object.freeze([...counted, ...suggestions]),
+    incomplete: counted.length < countedEntries.length,
+    issues: Object.freeze(issues),
   };
 }
 
@@ -204,10 +219,10 @@ export function summarizeAttention(
   for (const item of counted) byApp.set(item.app, (byApp.get(item.app) ?? 0) + 1);
 
   return Object.freeze({
-    items: Object.freeze(merged),
+    items: Object.freeze(counted),
+    suggestions: Object.freeze(merged.filter((item) => item.kind === "suggestion")),
     total: counted.length,
     byApp: Object.freeze(Object.fromEntries(byApp)),
-    requests: merged.filter((item) => item.kind === "request").length,
-    suggestions: merged.length - counted.length,
+    requests: counted.filter((item) => item.kind === "request").length,
   });
 }

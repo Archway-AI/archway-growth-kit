@@ -6,13 +6,17 @@ const PERSON_ID_RE = /^console:[A-Za-z0-9._:-]{1,120}$/;
 const UTC_TIME_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{3})?Z$/;
 const LINK_SEGMENT_RE = /^[A-Za-z0-9._~:-]{1,128}$/;
 const LINK_QUERY_RE = /^[A-Za-z0-9._~:,=&+-]*$/;
+/** Characters that reorder the text around them, so a title could read as something else. */
+const BIDI_CONTROL_RE = /[\u202a-\u202e\u2066-\u2069]/;
+const VISIBLE_RE = /[\p{L}\p{N}\p{P}\p{S}]/u;
+const AGENT_ID_RE = /^(?!\s)[^\p{C}@]{1,128}(?<!\s)$/u;
 
 export interface ConsoleAppValidationIssue {
   readonly path: string;
   readonly message: string;
 }
 
-/** Who did something. The id is never a name or an email address. */
+/** Who did something. The id is never a person's name or an email address. */
 export interface ConsoleActorRef {
   readonly kind: ConsoleActorKind;
   readonly id: string;
@@ -71,17 +75,16 @@ export function normalizeEndpoint(
   return trimmedPath ? `${parsed.origin}${trimmedPath}` : parsed.origin;
 }
 
+/** Fields that the caller does not read are ignored, so a newer writer does not break a reader. */
 export function readRecord(
   value: unknown,
   path: string,
-  keys: readonly string[],
   issues: ConsoleAppValidationIssue[],
 ): Record<string, unknown> {
   if (!isPlainRecord(value)) {
     issues.push({ path, message: "Must be an object." });
     return {};
   }
-  rejectExtraKeys(value, new Set(keys), path, issues);
   return value;
 }
 
@@ -130,8 +133,13 @@ export function readText(
   maxLength: number,
   issues: ConsoleAppValidationIssue[],
 ): string {
-  const text = typeof value === "string" ? value.trim() : "";
-  if (text.length < 1 || text.length > maxLength || hasControlChar(text)) {
+  const text = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+  if (
+    text.length > maxLength ||
+    hasControlChar(text) ||
+    BIDI_CONTROL_RE.test(text) ||
+    !VISIBLE_RE.test(text)
+  ) {
     issues.push({ path, message: `Must be 1 to ${maxLength} printable characters.` });
   }
   return text;
@@ -175,6 +183,7 @@ function isAppLink(value: string): boolean {
     route === "/" ||
     route
       .slice(1)
+      .replace(/\/$/, "")
       .split("/")
       .every((segment) => segment !== "." && segment !== ".." && LINK_SEGMENT_RE.test(segment))
   );
@@ -199,7 +208,7 @@ export function readActor<K extends ConsoleActorKind>(
   path: string,
   issues: ConsoleAppValidationIssue[],
 ): ConsoleActorRef & { readonly kind: K } {
-  const actor = readRecord(value, path, ["kind", "id"], issues);
+  const actor = readRecord(value, path, issues);
   const kind = readChoice(actor["kind"], kinds, `${path}.kind`, issues) ?? kinds[0];
   const id =
     kind === "person"
@@ -210,7 +219,13 @@ export function readActor<K extends ConsoleActorKind>(
           'A person id must be "console:<sub>".',
           issues,
         )
-      : readId(actor["id"], `${path}.id`, issues);
+      : readMatch(
+          actor["id"],
+          AGENT_ID_RE,
+          `${path}.id`,
+          "An agent id must be 1 to 128 printable characters without @.",
+          issues,
+        );
   return Object.freeze({ kind, id });
 }
 

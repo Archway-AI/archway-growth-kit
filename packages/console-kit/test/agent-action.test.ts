@@ -29,7 +29,7 @@ const STATES = {
   running: { state: "running", approvedBy: PERSON, startedAt: null, canStop: true },
   done: {
     state: "done",
-    approvedBy: null,
+    approvedBy: "rule",
     endedAt: AT,
     receiptId: "rcpt_1",
     undo: { kind: "until", at: "2026-12-22T10:20:00Z" },
@@ -59,13 +59,16 @@ describe("validateAgentAction", () => {
     }
   });
 
-  it("accepts an action that nobody asked for and that has no store", () => {
-    expect(accepts({ askedBy: null, storeId: null })).toBe(true);
+  it("accepts an action that nobody asked for, with no app and no store", () => {
+    expect(accepts({ askedBy: null, app: null, storeId: null })).toBe(true);
   });
 
-  it("accepts a decision made by a rule, with no person", () => {
+  it("tells a rule that decided from an action that nothing approved", () => {
+    expect(accepts({ approvedBy: "rule" }, "done")).toBe(true);
     expect(accepts({ approvedBy: null }, "done")).toBe(true);
-    expect(accepts({ declinedBy: null }, "declined")).toBe(true);
+    expect(accepts({ approvedBy: "policy" }, "done")).toBe(false);
+    expect(accepts({ declinedBy: "rule" }, "declined")).toBe(true);
+    expect(accepts({ declinedBy: null }, "declined")).toBe(false);
   });
 
   it("rejects an agent as the approver or the person who declined", () => {
@@ -80,14 +83,10 @@ describe("validateAgentAction", () => {
     expect(accepts({ askedBy: AGENT })).toBe(false);
   });
 
-  it("rejects the fields of another state", () => {
-    expect(accepts({ receiptId: "rcpt_1" })).toBe(false);
-    expect(accepts({ approvedBy: PERSON })).toBe(false);
-    expect(accepts({ endedAt: AT }, "running")).toBe(false);
-    expect(accepts({ reason: "No" }, "done")).toBe(false);
-    expect(accepts({ undo: { kind: "never" } }, "undone")).toBe(false);
-    expect(accepts({ approvedBy: PERSON }, "declined")).toBe(false);
-    expect(accepts({ approvedBy: null }, "expired")).toBe(false);
+  it("drops the fields of another state and fields it does not know", () => {
+    const input = { ...BASE, ...STATES.waiting };
+    const extra = { receiptId: "rcpt_1", approvedBy: PERSON, note: "x" };
+    expect(validateAgentAction({ ...input, ...extra })).toEqual({ ok: true, action: input });
   });
 
   it("rejects a state without all of its fields", () => {
@@ -100,25 +99,30 @@ describe("validateAgentAction", () => {
     }
   });
 
-  it("accepts each kind of undo and rejects a time where it has no meaning", () => {
+  it("accepts each kind of undo, and a time only for until", () => {
     for (const kind of ["any_time", "until_sent", "never"]) {
-      expect(accepts({ undo: { kind } }, "done"), kind).toBe(true);
-      expect(accepts({ undo: { kind, at: AT } }, "done"), kind).toBe(false);
+      const res = validateAgentAction({ ...BASE, ...STATES.done, undo: { kind, at: AT } });
+      expect(res.ok && res.action.undo, kind).toEqual({ kind });
     }
     expect(accepts({ undo: { kind: "until" } }, "done")).toBe(false);
     expect(accepts({ undo: { kind: "later" } }, "done")).toBe(false);
   });
 
-  it("rejects unsafe links, __proto__ keys, control characters and email ids", () => {
+  it("rejects unsafe links, control characters and email ids", () => {
     expect(accepts({ retry: null }, "failed")).toBe(true);
     expect(accepts({ retry: "https://example.com/retry" }, "failed")).toBe(false);
     expect(accepts({ retry: "/orders/../admin" }, "failed")).toBe(false);
-    expect(accepts(JSON.parse('{"__proto__": {"canStop": true}}'))).toBe(false);
-    expect(accepts({ change: JSON.parse('{"title": "Refund", "__proto__": {}}') })).toBe(false);
     expect(accepts({ change: { title: "Refund\u0000" } })).toBe(false);
     expect(accepts({ id: "sam@example.com" })).toBe(false);
-    expect(accepts({ agent: { kind: "agent", id: "ops@example.com" } })).toBe(false);
-    expect(accepts({ agent: { kind: "agent", id: "agent_ops", name: "Sam" } })).toBe(false);
+  });
+
+  it("takes an agent id as its owner wrote it, but not an email address", () => {
+    const withAgent = (id: string) => accepts({ agent: { kind: "agent", id } });
+    expect(withAgent("Claude Code")).toBe(true);
+    expect(withAgent("x".repeat(128))).toBe(true);
+    for (const id of ["", " ops", "ops@example.com", "ops\u202e", "x".repeat(129)]) {
+      expect(withAgent(id), JSON.stringify(id)).toBe(false);
+    }
   });
 
   it("does not type-check an illegal state", () => {
@@ -128,7 +132,8 @@ describe("validateAgentAction", () => {
     // @ts-expect-error an agent can never be the approver
     const selfApproved: ConsoleAgentAction = { ...BASE, ...STATES.running, approvedBy: AGENT };
 
-    expect(validateAgentAction(claimed).ok).toBe(false);
+    const res = validateAgentAction(claimed);
+    expect(res.ok && res.action).not.toHaveProperty("receiptId");
     expect(validateAgentAction(selfApproved).ok).toBe(false);
   });
 
@@ -137,6 +142,6 @@ describe("validateAgentAction", () => {
     // @ts-expect-error only "until" has a time
     const undo: ConsoleUndo = wide;
 
-    expect(accepts({ undo }, "done")).toBe(false);
+    expect(undo.kind).toBe("never");
   });
 });

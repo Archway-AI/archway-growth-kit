@@ -40,8 +40,14 @@ function parsed(app: string, items: readonly unknown[]): readonly ConsoleAttenti
   return res.items;
 }
 
+function read(items: readonly unknown[]) {
+  const res = parseAttentionReport(report(items), { app: "commerce" });
+  if (!res.ok) throw new Error(JSON.stringify(res.issues));
+  return res;
+}
+
 function accepts(item: unknown): boolean {
-  return parseAttentionReport(report([item]), { app: "commerce" }).ok;
+  return read([item]).items.length === 1;
 }
 
 function permutations<T>(list: readonly T[]): T[][] {
@@ -57,22 +63,63 @@ describe("parseAttentionReport", () => {
     expect(items.map((item) => item.app)).toEqual(["helpdesk", "helpdesk"]);
   });
 
-  it("rejects an item that names its own app", () => {
-    expect(accepts(due("a"))).toBe(true);
-    expect(accepts({ ...due("a"), app: "commerce" })).toBe(false);
+  it("refuses an app that is not a slug", () => {
+    expect(parseAttentionReport(report([]), { app: "Help Desk" }).ok).toBe(false);
   });
 
-  it("rejects fields that the kind does not have", () => {
-    expect(accepts({ ...suggestion("a", "act_1"), due: SINCE })).toBe(false);
-    expect(accepts({ ...problem("a"), actionId: "act_1" })).toBe(false);
-    expect(accepts({ ...due("a"), from: AGENT })).toBe(false);
+  it("ignores fields it does not know, and never lets an item choose its app", () => {
+    const res = read([{ ...due("a"), app: "helpdesk", color: "red" }]);
+    expect(res.items).toEqual([{ ...due("a"), app: "commerce" }]);
+    expect(res.incomplete).toBe(false);
+  });
+
+  it("drops the fields of another kind", () => {
+    const [idea, failure] = read([
+      { ...suggestion("a", "act_1"), due: SINCE },
+      { ...problem("b"), actionId: "act_1" },
+    ]).items.toSorted((a, b) => (a.id < b.id ? -1 : 1));
+    expect(idea).toEqual({ ...suggestion("a", "act_1"), app: "commerce" });
+    expect(failure).toEqual({ ...problem("b"), app: "commerce" });
+  });
+
+  it("rejects an unknown kind and a kind without all of its fields", () => {
     expect(accepts({ ...fields("a"), kind: "due" })).toBe(false);
     expect(accepts({ ...fields("a"), kind: "request", from: AGENT })).toBe(false);
     expect(accepts({ ...fields("a"), kind: "reminder" })).toBe(false);
   });
 
+  it("keeps good items beside a bad one, and says when the count is too low", () => {
+    const good = [due("a"), request("b", "act_1")];
+    const badIdea = read([...good, { ...suggestion("c", "act_2"), title: "x".repeat(281) }]);
+    expect(badIdea.items.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(badIdea.incomplete).toBe(false);
+    expect(badIdea.issues.map((issue) => issue.path)).toEqual(["items[2].title"]);
+
+    const badWork = read([{ ...problem("c"), link: "https://example.com" }, ...good]);
+    expect(badWork.items.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(badWork.incomplete).toBe(true);
+    expect(read([...good, { ...fields("c"), kind: "reminder" }]).incomplete).toBe(true);
+  });
+
+  it("never lets a suggestion take the place of work with the same id", () => {
+    const res = read([suggestion("a", "act_1"), due("a")]);
+    expect(res.items.map((item) => item.kind)).toEqual(["due"]);
+    expect(res.incomplete).toBe(false);
+  });
+
+  it("counts every item of a long list", () => {
+    const many = Array.from({ length: 1200 }, (_, index) => due(`a${index}`));
+    expect(summarizeAttention(read(many).items).total).toBe(1200);
+  });
+
   it("accepts root-relative links with a query", () => {
-    for (const link of ["/", "/orders", "/orders/42?tab=refunds&from=list", "/a/console:abc"]) {
+    for (const link of [
+      "/",
+      "/orders",
+      "/orders/",
+      "/orders/42?tab=refunds&from=list",
+      "/a/console:abc",
+    ]) {
       expect(accepts({ ...due("a"), link }), link).toBe(true);
     }
   });
@@ -88,7 +135,9 @@ describe("parseAttentionReport", () => {
       "/orders/./1",
       "/orders/%2e%2e/admin",
       "/orders//1",
-      "/orders/",
+      "//",
+      "/orders//",
+      `/orders?q=${"x".repeat(512)}`,
       "/orders#top",
       "/orders?next=//example.com",
       "/orders?a=1?b=2",
@@ -98,11 +147,23 @@ describe("parseAttentionReport", () => {
     }
   });
 
-  it("rejects __proto__ keys and control characters", () => {
-    const polluted = JSON.parse(`{"__proto__": {}, ${JSON.stringify(due("a")).slice(1)}`);
-    expect(accepts(polluted)).toBe(false);
-    expect(accepts({ ...due("a"), title: "Two\nlines" })).toBe(false);
-    expect(accepts({ ...due("a"), detail: "bell\u0007" })).toBe(false);
+  it("ignores a __proto__ key", () => {
+    const [item] = read([
+      JSON.parse(`{"__proto__": {"x": 1}, ${JSON.stringify(due("a")).slice(1)}`),
+    ]).items;
+    expect(item).toEqual({ ...due("a"), app: "commerce" });
+    expect(Object.getPrototypeOf(item)).toBe(Object.prototype);
+  });
+
+  it("puts text on one line and rejects text that cannot be read as written", () => {
+    const [item] = read([{ ...due("a"), detail: "Two\n  lines" }]).items;
+    expect(item?.detail).toBe("Two lines");
+    for (const title of ["", "bell\u0007", "\u200b", "Refund \u202e00.5$"]) {
+      expect(accepts({ ...due("a"), title }), JSON.stringify(title)).toBe(false);
+    }
+    expect(
+      accepts({ ...due("a"), title: "\u05e9\u05dc\u05d5\u05dd \ud83d\udc68\u200d\ud83c\udf73" }),
+    ).toBe(true);
   });
 
   it("rejects email addresses as ids and names as person ids", () => {
@@ -127,12 +188,12 @@ describe("parseAttentionReport", () => {
     }
   });
 
-  it("rejects a repeated id, a wrong schema and an oversized list", () => {
-    const app = { app: "commerce" };
-    expect(parseAttentionReport(report([due("a"), problem("a")]), app).ok).toBe(false);
-    expect(parseAttentionReport({ schema: "v2", items: [] }, app).ok).toBe(false);
-    const many = Array.from({ length: 501 }, (_, index) => due(`a${index}`));
-    expect(parseAttentionReport(report(many), app).ok).toBe(false);
+  it("drops a repeated id and refuses a wrong schema", () => {
+    const res = read([due("a"), problem("a")]);
+    expect(res.items.map((item) => item.kind)).toEqual(["due"]);
+    expect(res.incomplete).toBe(true);
+    expect(parseAttentionReport({ schema: "v2", items: [] }, { app: "commerce" }).ok).toBe(false);
+    expect(parseAttentionReport({ ...report([]), items: {} }, { app: "commerce" }).ok).toBe(false);
   });
 
   it("does not type-check an item with another kind's fields", () => {
@@ -147,10 +208,8 @@ describe("parseAttentionReport", () => {
     // @ts-expect-error a due item has no actionId, even when it arrives through a variable
     const linked: ConsoleAttentionReportItem = wide;
 
-    expect(accepts(legal)).toBe(true);
-    expect(accepts(dated)).toBe(false);
-    expect(accepts(held)).toBe(false);
-    expect(accepts(linked)).toBe(false);
+    expect(read([legal, dated, held]).items[0]).not.toHaveProperty("due");
+    expect(read([linked]).items[0]).not.toHaveProperty("actionId");
   });
 });
 
@@ -167,8 +226,8 @@ describe("summarizeAttention", () => {
     expect(summary.total).toBe(7);
     expect(summary.byApp).toEqual({ commerce: 2, campaigns: 2, helpdesk: 2, connections: 1 });
     expect(summary.requests).toBe(4);
-    expect(summary.suggestions).toBe(1);
-    expect(summary.items).toHaveLength(8);
+    expect(summary.items).toHaveLength(7);
+    expect(summary.suggestions.map((item) => item.id)).toEqual(["m3"]);
   });
 
   it("counts one action once, for the earliest report and then the lowest app slug", () => {
@@ -195,7 +254,7 @@ describe("summarizeAttention", () => {
     ];
     const summary = summarizeAttention(items);
     expect(summary.items.map((item) => item.kind)).toEqual(["request"]);
-    expect([summary.total, summary.requests, summary.suggestions]).toEqual([1, 1, 0]);
+    expect([summary.total, summary.requests, summary.suggestions.length]).toEqual([1, 1, 0]);
   });
 
   it("keeps the same id from two apps apart, and counts an app named constructor", () => {
@@ -219,7 +278,7 @@ describe("summarizeAttention", () => {
       total: 0,
       byApp: {},
       requests: 0,
-      suggestions: 0,
+      suggestions: [],
     });
   });
 });

@@ -54,7 +54,7 @@ const responseHeaders = applyAdminResponseHeaders(new Headers());
 
 ## Frame, attention and agent actions
 
-Console writes the frame. Each app reports its own attention items. The service that records agent actions writes them. All three validators refuse unknown fields.
+Console writes the frame. Each app reports its own attention items. The service that records agent actions writes them. A field that a reader does not know is ignored and left out of the result, so a newer writer does not break an older reader.
 
 ```ts
 import { parseAttentionReport, summarizeAttention } from "@archwayai/console-kit/attention";
@@ -64,19 +64,25 @@ const reports = answers.map(({ app, body }) => ({
   app,
   report: parseAttentionReport(body, { app }),
 }));
-// Say which apps could not be read. A total without them is too low.
-const unread = reports.filter(({ report }) => !report.ok).map(({ app }) => app);
+// Name these in the frame's `attention.incomplete`. Their count may be too low.
+const incomplete = reports
+  .filter(({ report }) => !report.ok || report.incomplete)
+  .map(({ app }) => app);
 const items = reports.flatMap(({ report }) => (report.ok ? report.items : []));
 const { total, byApp, requests, suggestions } = summarizeAttention(items);
 ```
 
-- An app answers with `{ schema, items }` and does not name itself. Pass the slug of the app you asked. One bad item rejects the whole answer.
-- An item counts once. The key is `actionId` when the item has one, and otherwise the app and `id`. For one key, a request wins over a suggestion, then the earliest `since` wins, then the lowest app slug. A suggestion never counts.
+- An app answers with `{ schema, items }` and does not name itself. Pass the slug of the app you asked.
+- An item that is not valid is dropped and the others are kept. `incomplete` is true when the dropped item was one that counts. There is no limit on the number of items, so limit the size of the body you fetch.
+- An item counts once. The key is `actionId` when the item has one, and otherwise the app and `id`. For one key, a request wins over a suggestion, then the earliest `since` wins, then the lowest app slug. A suggestion never counts and has its own list.
+- The app that owns the work reports it. A service that only records agent actions reports an action when it belongs to no app, and leaves the others to their app.
 - A frame and an agent action each carry their `schema` id.
-- `approvedBy` and `declinedBy` are people, or null when a rule decided. An agent is never either one. `receiptId` is the id of the receipt, not a link.
+- `approvedBy` is a person, `"rule"` when a rule allowed the action, or null when nothing approved it. `declinedBy` is a person or `"rule"`. An agent is refused in both, but the kit cannot tell whether a `console:<sub>` belongs to a person. The writer must take the approver from a signed-in session.
+- `receiptId` is the id of the receipt, not a link. `app` is null for an action that belongs to no Archway app.
 - Times are UTC, such as `2026-01-31T09:30:00Z`, with optional milliseconds.
-- Ids match `[A-Za-z0-9._:-]{1,128}`, so an email address is not an id. UUID ids come back in lowercase. A person is `console:<sub>`.
-- Links are root-relative paths with an optional query. They take no `%` encoding and no fragment. To open an item or retry link, append it to the app's `url`. `new URL(link, url)` would drop the path of the studio address.
+- Ids match `[A-Za-z0-9._:-]{1,128}`. UUID ids come back in lowercase. A person is `console:<sub>`. An agent id is any 1 to 128 printable characters without `@`.
+- Text comes back on one line. Titles take up to 280 characters, `detail` and `reason` up to 500, and names up to 80. A frame takes up to 64 apps, 500 stores and 100 other organizations.
+- Links are root-relative paths with an optional query. They take up to 512 characters, no `%` encoding and no fragment. To open an item or retry link, append it to the app's `url`. `new URL(link, url)` would drop the path of the studio address.
 - Frame `links` are paths in Console. The frame has no Console address, so an app uses the one it already has.
 
 ## Security guarantees
