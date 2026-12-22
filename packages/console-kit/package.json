@@ -29,6 +29,18 @@
       "types": "./dist/manifest.d.ts",
       "import": "./dist/manifest.js"
     },
+    "./frame": {
+      "types": "./dist/frame.d.ts",
+      "import": "./dist/frame.js"
+    },
+    "./attention": {
+      "types": "./dist/attention.d.ts",
+      "import": "./dist/attention.js"
+    },
+    "./agent-action": {
+      "types": "./dist/agent-action.d.ts",
+      "import": "./dist/agent-action.js"
+    },
     "./oidc": {
       "types": "./dist/oidc.d.ts",
       "import": "./dist/oidc.js"
