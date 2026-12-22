@@ -2,7 +2,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { validateConsoleOidcConfig, type ConsoleOidcConfig } from "../src/oidc.ts";
+import {
+  validateConsoleOidcConfig,
+  type ConsoleOidcConfig,
+  type ValidateConsoleOidcConfigOptions,
+} from "../src/oidc.ts";
 import {
   CONSOLE_SIGN_IN_ERROR_HEADER,
   createConsoleSignIn,
@@ -27,8 +31,11 @@ const idp = createConsoleTestIdp({
   nowMs,
 });
 
-function oidcConfig(env: Record<string, string> = {}): ConsoleOidcConfig {
-  const result = validateConsoleOidcConfig({
+function oidcConfig(
+  env: Record<string, string> = {},
+  options: ValidateConsoleOidcConfigOptions = {},
+): ConsoleOidcConfig {
+  const values = {
     CONSOLE_OIDC_ISSUER: CONSOLE,
     CONSOLE_OIDC_AUDIENCE: `${APP}/api`,
     CONSOLE_OIDC_CLIENT_ID: CLIENT_ID,
@@ -36,7 +43,8 @@ function oidcConfig(env: Record<string, string> = {}): ConsoleOidcConfig {
       { orgId: "org_test_1", storeId: STORE, tenantId: TENANT },
     ]),
     ...env,
-  });
+  };
+  const result = validateConsoleOidcConfig(values, options);
   if (!result.ok) throw new Error(result.error);
   return result.config;
 }
@@ -284,6 +292,18 @@ describe("signing in", () => {
     );
 
     expect(new URL(started.headers.get("location")!).searchParams.has("store_id")).toBe(false);
+  });
+
+  it("lets an organization with no store in, when the app says who may", async () => {
+    const { signInFully, provider, read } = setup({
+      config: oidcConfig({}, { storeScope: "optional" }),
+      allowOrgScope: true,
+      verifier: { jwks: idp.jwks(), nowMs, authorizeOrgScope: () => ({ allowed: true }) },
+    });
+    provider.claims["store_id"] = undefined;
+
+    expect((await signInFully()).status).toBe(302);
+    expect((await read())?.principal).toMatchObject({ scope: "org", storeId: null });
   });
 
   it("works over loopback http without Secure cookies", async () => {
@@ -765,6 +785,7 @@ describe("settings", () => {
     ],
     ["an http redirect on a public host", { redirectUri: "http://app.example.test/auth/callback" }],
     ["a home path on another site", { homePath: "//evil.example" }],
+    ["org scope with nobody to say who may", { allowOrgScope: true }],
   ])("throws at start-up for %s", (_label, overrides) => {
     expect(() => setup(overrides)).toThrow(/Console sign-in/);
   });

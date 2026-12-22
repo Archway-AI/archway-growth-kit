@@ -97,25 +97,28 @@ A person who is signed in to Console opens an app and is in, with nothing to pas
 import { validateConsoleOidcConfig } from "@archwayai/console-kit/oidc";
 import { createConsoleSignIn } from "@archwayai/console-kit/sign-in";
 
-const oidc = validateConsoleOidcConfig(env, {
-  storeScope: "required",
-  allowedRoles: ["owner", "admin"],
-});
-if (!oidc.ok) throw new Error(oidc.error);
+// An app with no Console settings keeps `signIn` null and works as before.
+const oidc = env.CONSOLE_OIDC_ISSUER
+  ? validateConsoleOidcConfig(env, { storeScope: "required", allowedRoles: ["owner", "admin"] })
+  : null;
+if (oidc && !oidc.ok) throw new Error(oidc.error);
 
-export const signIn = createConsoleSignIn({
-  config: oidc.config,
-  redirectUri: "https://reviews.example.com/auth/callback",
-  cookieKeys: env.SIGN_IN_COOKIE_KEYS!.split(","), // `openssl rand -base64 32`
-});
+export const signIn = oidc
+  ? createConsoleSignIn({
+      config: oidc.config,
+      redirectUri: "https://reviews.example.com/auth/callback",
+      cookieKeys: env.SIGN_IN_COOKIE_KEYS!.split(","), // `openssl rand -base64 32`
+    })
+  : null;
 ```
 
-Route the four handlers. They take a web `Request` and answer a `Response`. In Next.js:
+Route the four handlers when `signIn` is there. They take a web `Request` and answer a `Response`. In Next.js, where `off` answers 404:
 
 ```ts
-export const GET = (request: Request) => signIn.start(request); // app/auth/start/route.ts
-export const GET = (request: Request) => signIn.callback(request); // app/auth/callback/route.ts
-export const POST = (request: Request) => signIn.signOut(request); // app/auth/sign-out/route.ts
+const off = () => new Response(null, { status: 404 });
+export const GET = (request: Request) => signIn?.start(request) ?? off(); // app/auth/start/route.ts
+export const GET = (request: Request) => signIn?.callback(request) ?? off(); // app/auth/callback/route.ts
+export const POST = (request: Request) => signIn?.signOut(request) ?? off(); // app/auth/sign-out/route.ts
 ```
 
 In a plain Node server:
@@ -141,6 +144,8 @@ The page for the app's own data still decides what the person may see. `read` sa
 
 Register the app as a public client that requires PKCE, with the exact `redirectUri`, and let that client ask for the app's resource (`config.audience`). The sign-in asks for the `openid` scope only, so the token's `aud` holds the app's resource and Console's UserInfo address. A client that is not marked as trusted shows the person a consent page the first time. With the default settings above, only an owner or admin gets in, and Console must know which store they mean.
 
+An app that has to open before there is a store, such as for first-time setup, uses `storeScope: "optional"`, sets `allowOrgScope: true` and passes `verifier.authorizeOrgScope`. Its session has `principal.scope` `"org"` and no `storeId`.
+
 ### Rules the handlers keep
 
 | Question                     | What happens                                                                                                                                                                                                                                                                                                            |
@@ -165,13 +170,14 @@ Link to the start route with a plain link. A framework that fetches links ahead 
 ```ts
 import { fetchConsoleFrame } from "@archwayai/console-kit/frame-client";
 
-const session = await signIn.read(request);
+const session = await signIn?.read(request);
 const frame =
-  session &&
-  (await fetchConsoleFrame({
-    consoleUrl: oidc.config.issuer,
-    accessToken: session.accessToken,
-  }));
+  session && oidc
+    ? await fetchConsoleFrame({
+        consoleUrl: oidc.config.issuer,
+        accessToken: session.accessToken,
+      })
+    : null;
 // null: draw the app's own menu.
 ```
 

@@ -49,7 +49,10 @@ export interface ConsoleSignInOptions {
   /** Where to go when there is no usable `returnTo`. */
   readonly homePath?: string | undefined;
   readonly verifier?: ConsoleOidcVerifierOptions | undefined;
-  /** Set for an app with `storeScope: "optional"` that accepts a token with no store. */
+  /**
+   * For an app with `storeScope: "optional"` that accepts a token with no store. It also needs
+   * `verifier.authorizeOrgScope`, which says who may.
+   */
   readonly allowOrgScope?: boolean | undefined;
   /** Transport for the token request. */
   readonly fetch?: typeof fetch | undefined;
@@ -224,6 +227,9 @@ export function createConsoleSignIn(options: ConsoleSignInOptions): ConsoleSignI
   const keys = options.cookieKeys.map(readSealingKey);
   const sealingKey = keys[0];
   if (!sealingKey) throw new Error("Console sign-in needs at least one cookie key.");
+  if (options.allowOrgScope === true && !options.verifier?.authorizeOrgScope) {
+    throw new Error("Console sign-in with allowOrgScope needs verifier.authorizeOrgScope.");
+  }
   const verifier = createConsoleOidcVerifier(config, options.verifier);
   const now = options.verifier?.nowMs ?? Date.now;
 
