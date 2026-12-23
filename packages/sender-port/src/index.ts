@@ -329,6 +329,9 @@ export interface MailProviderDispatch {
   ): Promise<readonly MailProviderBatchItemResult[]>;
 }
 
+/** Alias for `MailProviderDispatch`. */
+export type MailProvider = MailProviderDispatch;
+
 /** Deterministic in-memory provider for local OSS dev & automated tests. */
 export class CaptureMailProvider implements MailProviderDispatch {
   readonly provider = "capture" as const;
@@ -361,6 +364,187 @@ export class CaptureMailProvider implements MailProviderDispatch {
   ): Promise<readonly MailProviderBatchItemResult[]> {
     const sent = await Promise.all(payloads.map((payload) => this.sendRaw(payload)));
     return sent.map(({ providerMessageId }) => ({ ok: true, providerMessageId }));
+  }
+}
+
+export interface WebhookSinkMailProviderOptions {
+  /** Base URL of the shadow sink server (e.g. `http://127.0.0.1:4190`). */
+  readonly sinkUrl: string;
+  /** Originating app slug recorded on captured sink events (e.g. `"campaigns"`). */
+  readonly app: string;
+  /** Optional store identifier / shop domain recorded on captured sink events. */
+  readonly store?: string;
+  /** Optional bearer token sent to the shadow sink. */
+  readonly authToken?: string;
+  /** Target sink endpoint style: `"resend"` (`/resend/emails`, default) or `"webhook"` (`/webhook/<app>/email`). */
+  readonly endpoint?: "resend" | "webhook";
+  /** Optional custom fetch implementation. Default: `globalThis.fetch`. */
+  readonly fetch?: typeof fetch;
+  /** Request timeout in milliseconds. Default: 10,000. */
+  readonly timeoutMs?: number;
+}
+
+function normalizeSinkBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new RangeError(`WebhookSinkMailProvider requires a valid sinkUrl: "${rawUrl}"`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new RangeError(`WebhookSinkMailProvider sinkUrl must use http or https: "${rawUrl}"`);
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+}
+
+function formatSinkFromAddress(fromName: string, fromEmail: string): string {
+  const cleanName = fromName.trim();
+  const cleanEmail = fromEmail.trim();
+  return cleanName.length > 0 ? `${cleanName} <${cleanEmail}>` : cleanEmail;
+}
+
+function extractSinkMessageId(body: unknown): string | null {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
+  const rec = body as Record<string, unknown>;
+  for (const key of ["id", "receiptId", "MessageId", "providerMessageId"]) {
+    const val = rec[key];
+    if (typeof val === "string" && val.trim().length > 0) return val.trim();
+  }
+  return null;
+}
+
+/**
+ * Production-safe shadow-soak mail provider that forwards outbound emails to an HTTP shadow sink
+ * with zero in-memory retention.
+ */
+export class WebhookSinkMailProvider implements MailProviderDispatch {
+  readonly provider = "capture" as const;
+  private readonly sinkUrl: string;
+  private readonly app: string;
+  private readonly store?: string;
+  private readonly authToken?: string;
+  private readonly endpoint: "resend" | "webhook";
+  private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
+
+  constructor(options: WebhookSinkMailProviderOptions) {
+    this.sinkUrl = normalizeSinkBaseUrl(options.sinkUrl);
+    const app = options.app.trim();
+    if (app.length === 0) {
+      throw new RangeError("WebhookSinkMailProvider requires a non-empty app name.");
+    }
+    this.app = app;
+    const store = options.store?.trim();
+    if (store && store.length > 0) this.store = store;
+    const authToken = options.authToken?.trim();
+    if (authToken && authToken.length > 0) this.authToken = authToken;
+    this.endpoint = options.endpoint ?? "resend";
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    const timeoutMs = options.timeoutMs ?? 10_000;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new RangeError("WebhookSinkMailProvider timeoutMs must be a positive number.");
+    }
+    this.timeoutMs = timeoutMs;
+  }
+
+  private buildHeaders(idempotencyKey?: string): Record<string, string> {
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      "x-archway-app": this.app,
+    };
+    if (this.store) headers["x-archway-store"] = this.store;
+    if (idempotencyKey) headers["idempotency-key"] = idempotencyKey;
+    if (this.authToken) headers["authorization"] = `Bearer ${this.authToken}`;
+    return headers;
+  }
+
+  private buildBody(payload: MailProviderSendPayload): Record<string, unknown> {
+    return {
+      from: formatSinkFromAddress(payload.fromName, payload.fromEmail),
+      to: [payload.toEmail],
+      ...(payload.replyTo ? { reply_to: payload.replyTo } : {}),
+      subject: payload.subject,
+      html: payload.html,
+      text: payload.text,
+      headers: payload.headers,
+      metadata: {
+        app: this.app,
+        ...(this.store ? { store: this.store } : {}),
+        workspaceId: payload.workspaceId,
+        tenantKey: payload.tenantKey,
+        idempotencyKey: payload.idempotencyKey,
+      },
+    };
+  }
+
+  async sendRaw(payload: MailProviderSendPayload): Promise<{ readonly providerMessageId: string }> {
+    const targetUrl =
+      this.endpoint === "webhook"
+        ? `${this.sinkUrl}/webhook/${encodeURIComponent(this.app)}/email`
+        : `${this.sinkUrl}/resend/emails`;
+    const response = await this.fetchImpl(targetUrl, {
+      method: "POST",
+      headers: this.buildHeaders(payload.idempotencyKey),
+      body: JSON.stringify(this.buildBody(payload)),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!response.ok) {
+      throw new Error(
+        `WebhookSinkMailProvider request failed with HTTP ${response.status} from ${targetUrl}.`,
+      );
+    }
+    const parsed = (await response.json()) as unknown;
+    const providerMessageId = extractSinkMessageId(parsed);
+    if (!providerMessageId) {
+      throw new Error(
+        `WebhookSinkMailProvider received a response without a receipt id from ${targetUrl}.`,
+      );
+    }
+    return { providerMessageId };
+  }
+
+  async sendBatch(
+    payloads: readonly MailProviderSendPayload[],
+  ): Promise<readonly MailProviderBatchItemResult[]> {
+    if (payloads.length === 0) return [];
+    if (this.endpoint === "webhook") {
+      return Promise.all(
+        payloads.map(async (payload): Promise<MailProviderBatchItemResult> => {
+          try {
+            const { providerMessageId } = await this.sendRaw(payload);
+            return { ok: true, providerMessageId };
+          } catch (error) {
+            return { ok: false, error };
+          }
+        }),
+      );
+    }
+    const targetUrl = `${this.sinkUrl}/resend/emails/batch`;
+    const batchKey = payloads[0]?.idempotencyKey;
+    const response = await this.fetchImpl(targetUrl, {
+      method: "POST",
+      headers: this.buildHeaders(batchKey),
+      body: JSON.stringify(payloads.map((payload) => this.buildBody(payload))),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!response.ok) {
+      throw new Error(
+        `WebhookSinkMailProvider batch request failed with HTTP ${response.status} from ${targetUrl}.`,
+      );
+    }
+    const parsed = (await response.json()) as { readonly data?: unknown };
+    if (!parsed || !Array.isArray(parsed.data) || parsed.data.length !== payloads.length) {
+      throw new Error(`WebhookSinkMailProvider batch response length mismatch from ${targetUrl}.`);
+    }
+    return parsed.data.map((entry): MailProviderBatchItemResult => {
+      const id = extractSinkMessageId(entry);
+      if (id) return { ok: true, providerMessageId: id };
+      return {
+        ok: false,
+        error: new Error("WebhookSinkMailProvider batch entry missing receipt id."),
+      };
+    });
   }
 }
 

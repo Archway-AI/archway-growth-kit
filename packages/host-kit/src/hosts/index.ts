@@ -25,9 +25,22 @@ export {
   subscribeWebhooks,
   uninstallApp,
   type AdminError,
+  type AdminGraphqlOptions,
   type GraphqlResponse,
   type GrantAnswer,
   type ProbeError,
   type SubscribeStatus,
   type UninstallError,
 } from "./admin.ts";
+export {
+  classifyGraphqlOperation,
+  interceptShadowMutation,
+  isGraphqlMutation,
+  normalizeShadowSinkUrl,
+  resolveShadowMutationsFromEnv,
+  type GraphqlOperationClassification,
+  type GraphqlOperationKind,
+  type ShadowMutationRecord,
+  type ShadowMutationsConfig,
+  type ShadowMutationSyntheticResponse,
+} from "./shadow-mutations.ts";

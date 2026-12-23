@@ -51,6 +51,7 @@ export interface ConsoleFrameStore {
   readonly id: string;
   readonly name: string;
   readonly host: ConsoleStoreHost;
+  readonly isShadow?: boolean;
 }
 
 export interface ConsoleFrameAttention {
@@ -120,10 +121,20 @@ function readApp(
 
 function readStore(value: unknown, path: string, issues: ConsoleAppValidationIssue[]) {
   const store = readRecord(value, path, issues);
+  const rawIsShadow = store["isShadow"];
+  let isShadow: boolean | undefined;
+  if (rawIsShadow !== undefined) {
+    if (typeof rawIsShadow === "boolean") {
+      isShadow = rawIsShadow;
+    } else {
+      issues.push({ path: `${path}.isShadow`, message: "Must be a boolean." });
+    }
+  }
   return Object.freeze<ConsoleFrameStore>({
     id: readId(store["id"], `${path}.id`, issues),
     name: readText(store["name"], `${path}.name`, 80, issues),
     host: readChoice(store["host"], CONSOLE_STORE_HOSTS, `${path}.host`, issues) ?? "archway",
+    ...(isShadow !== undefined ? { isShadow } : {}),
   });
 }
 

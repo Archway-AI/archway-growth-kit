@@ -168,6 +168,36 @@ const PACKAGES = [
       "dist/schema.js",
     ],
   },
+  {
+    dir: "packages/shadow-sink",
+    name: "@archwayai/shadow-sink",
+    requiredFiles: [
+      "package/LICENSE",
+      "package/NOTICE",
+      "package/README.md",
+      "package/package.json",
+      "package/sql/0001_shadow_sink_events.sql",
+      "package/dist/index.js",
+      "package/dist/index.d.ts",
+      "package/dist/server.js",
+      "package/dist/server.d.ts",
+      "package/dist/store.js",
+      "package/dist/store.d.ts",
+      "package/dist/sql-store.js",
+      "package/dist/sql-store.d.ts",
+      "package/dist/inspector.js",
+      "package/dist/inspector.d.ts",
+      "package/dist/cli.js",
+      "package/dist/cli.d.ts",
+    ],
+    smokeImports: [
+      "dist/index.js",
+      "dist/server.js",
+      "dist/store.js",
+      "dist/sql-store.js",
+      "dist/cli.js",
+    ],
+  },
 ];
 
 const FORBIDDEN_PATTERNS = [
