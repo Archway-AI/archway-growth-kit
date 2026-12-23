@@ -13,6 +13,7 @@ on:
           - console-kit
           - sender-port
           - workflow-kit
+          - shadow-sink
         default: all
       dry_run:
         description: "Run pnpm publish --dry-run only (do not publish to npm)"
@@ -81,4 +82,7 @@ jobs:
           fi
           if [ "$TARGET" = "all" ] || [ "$TARGET" = "workflow-kit" ]; then
             publish_one packages/workflow-kit
+          fi
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "shadow-sink" ]; then
+            publish_one packages/shadow-sink
           fi

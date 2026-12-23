@@ -186,4 +186,29 @@ describe("validateConsoleFrame", () => {
     expect(accepts({ stores: [{ ...NORTH, host: "other" }, SOUTH] })).toBe(false);
     expect(accepts({ stores: [{ ...NORTH, name: "No\u0007rth" }, SOUTH] })).toBe(false);
   });
+
+  it("accepts optional boolean isShadow on stores while keeping omitted isShadow backwards-compatible", () => {
+    const withShadow = sampleFrame({
+      stores: [
+        { ...NORTH, isShadow: true },
+        { ...SOUTH, isShadow: false },
+      ],
+    });
+    const parsedShadow = validateConsoleFrame(withShadow);
+    expect(parsedShadow.ok).toBe(true);
+    if (parsedShadow.ok) {
+      expect(parsedShadow.frame.stores[0]?.isShadow).toBe(true);
+      expect(parsedShadow.frame.stores[1]?.isShadow).toBe(false);
+    }
+
+    const withoutShadow = validateConsoleFrame(sampleFrame());
+    expect(withoutShadow.ok).toBe(true);
+    if (withoutShadow.ok) {
+      expect("isShadow" in withoutShadow.frame.stores[0]!).toBe(false);
+    }
+
+    expect(accepts({ stores: [{ ...NORTH, isShadow: "true" }, SOUTH] })).toBe(false);
+    expect(accepts({ stores: [{ ...NORTH, isShadow: 1 }, SOUTH] })).toBe(false);
+    expect(accepts({ stores: [{ ...NORTH, isShadow: null }, SOUTH] })).toBe(false);
+  });
 });

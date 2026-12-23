@@ -3,6 +3,12 @@
 import { Session } from "@shopify/shopify-api";
 import type { Secret } from "../secret.ts";
 import { err, ok, type Result } from "../result.ts";
+import {
+  classifyGraphqlOperation,
+  interceptShadowMutation,
+  type ShadowMutationRecord,
+  type ShadowMutationsConfig,
+} from "./shadow-mutations.ts";
 import type { HostAdapter, InstallProbe } from "./types.ts";
 import type { ShopDomain } from "./shop-domain.ts";
 
@@ -21,15 +27,47 @@ export type AdminError =
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
 
+export interface AdminGraphqlOptions {
+  readonly operationName?: string;
+  readonly shadowMutations?: ShadowMutationsConfig;
+}
+
 export async function adminGraphql(
   host: HostAdapter,
   shop: ShopDomain,
   token: Secret,
   query: string,
   variables?: Record<string, unknown>,
+  options?: AdminGraphqlOptions,
 ): Promise<Result<GraphqlResponse, AdminError>> {
   const api = host.api(shop);
   if (!api) return err({ kind: "unknown_shop" });
+
+  if (options?.shadowMutations?.enabled) {
+    const classification = classifyGraphqlOperation(query, options.operationName);
+    if (classification.isMutation) {
+      const reason =
+        classification.kind === "query" ? "ambiguous_or_unparseable" : classification.kind;
+      const record: ShadowMutationRecord = {
+        shop,
+        app: options.shadowMutations.app ?? "host-kit",
+        store: options.shadowMutations.store ?? shop,
+        operationName: options.operationName ?? classification.operationName,
+        query,
+        ...(variables !== undefined ? { variables } : {}),
+        reason,
+        interceptedAt: new Date().toISOString(),
+      };
+      try {
+        const synthetic = await interceptShadowMutation(options.shadowMutations, record);
+        return ok({ data: synthetic.data, extensions: synthetic.extensions });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "shadow sink request failed";
+        return err({ kind: "network", message });
+      }
+    }
+  }
+
   const session = new Session({
     id: `offline_${shop}`,
     shop,
@@ -43,7 +81,9 @@ export async function adminGraphql(
       client.request(query, variables ? { variables } : {}),
     );
     const extensions = asRecord(response.extensions);
-    return ok({ data: response.data, ...(extensions ? { extensions } : {}) });
+    const data =
+      response.data === undefined && extensions?.["shadowSink"] === true ? {} : response.data;
+    return ok({ data, ...(extensions ? { extensions } : {}) });
   } catch (error) {
     const status = asRecord(asRecord(error)?.["response"])?.["code"];
     if (typeof status === "number") return err({ kind: "http", status });
