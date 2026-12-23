@@ -1,6 +1,6 @@
 {
   "name": "@archwayai/console-kit",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "author": "Archway AI",
   "description": "Zero-dependency Archway Console App Plug-In Standard (archway.console-app.v1): manifest validation, hardened RS256 OIDC JWKS verification with DNS-pinned SSRF protection, single-store tenant binding, canonical S2S HMAC auth, and HTTP hygiene",
