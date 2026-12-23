@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "license": "Apache-2.0",
   "private": true,
-  "description": "Archway Growth Kit: shared Apache-2.0 host adapters, config-as-code primitives, Console app plug-in kit, durable workflow runner, mail sender port, and shadow-soak capture sink for growth apps",
+  "description": "Archway Growth Kit: shared Apache-2.0 host adapters, config-as-code primitives, Console app plug-in kit, durable workflow runner, mail sender port, shadow-soak capture sink, and universal migration backfill kit for growth apps",
   "type": "module",
   "packageManager": "pnpm@10.34.7",
   "engines": {

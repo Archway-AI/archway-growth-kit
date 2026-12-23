@@ -198,6 +198,37 @@ const PACKAGES = [
       "dist/cli.js",
     ],
   },
+  {
+    dir: "packages/migration-kit",
+    name: "@archwayai/migration-kit",
+    requiredFiles: [
+      "package/LICENSE",
+      "package/NOTICE",
+      "package/README.md",
+      "package/package.json",
+      "package/contracts/archway-migration-v1.schema.json",
+      "package/dist/index.js",
+      "package/dist/index.d.ts",
+      "package/dist/contract.js",
+      "package/dist/contract.d.ts",
+      "package/dist/ndjson.js",
+      "package/dist/ndjson.d.ts",
+      "package/dist/watermark.js",
+      "package/dist/watermark.d.ts",
+      "package/dist/loader.js",
+      "package/dist/loader.d.ts",
+      "package/dist/cli.js",
+      "package/dist/cli.d.ts",
+    ],
+    smokeImports: [
+      "dist/index.js",
+      "dist/contract.js",
+      "dist/ndjson.js",
+      "dist/watermark.js",
+      "dist/loader.js",
+      "dist/cli.js",
+    ],
+  },
 ];
 
 const FORBIDDEN_PATTERNS = [

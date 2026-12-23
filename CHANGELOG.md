@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `@archwayai/host-kit`, `@archwayai/config-kit`, `@archwayai/console-kit`, `@archwayai/workflow-kit`, `@archwayai/sender-port`, and `@archwayai/shadow-sink` are documented here.
+All notable changes to `@archwayai/host-kit`, `@archwayai/config-kit`, `@archwayai/console-kit`, `@archwayai/workflow-kit`, `@archwayai/sender-port`, `@archwayai/shadow-sink`, and `@archwayai/migration-kit` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and all packages adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- `@archwayai/migration-kit`: new zero-dependency Apache-2.0 universal Two-Speed Migration backfill kit (`archway.migration.v1`) providing strict Draft 2020-12 TypeScript types and runtime validation (`validateMigrationRecord`, `isMigrationRecordV1`) for all six canonical entities (`order`, `customer`, `event`, `subscription`, `ticket`, `review`), buffered and streaming UTF-8 NDJSON parsers (`parseMigrationNdjson`, `parseMigrationNdjsonStream`), deterministic canonical idempotency keys (`canonicalMigrationKey`, `canonicalMigrationMessageId`), UTC warehouse timestamp parsing and monotonic watermark conflict resolution (`parseMigrationTimestampMs`, `shouldApplyByWatermark`), and a fail-closed chunked NDJSON HTTP batch loader (`loadCanonicalNdjsonToEndpoint`) with the `archway-migration-load` CLI (`--dry-run`, `--token-env`, `--batch-size`, `--version --json`).
 - `@archwayai/shadow-sink`: new zero-dependency Apache-2.0 shadow-soak capture server (`createShadowSinkServer`, `archway-shadow-sink` CLI), `MemoryShadowSinkStore`, Postgres-compatible `PostgresShadowSinkStore` (`QueryExecutor` + `sql/0001_shadow_sink_events.sql`), drop-in Resend/SES/Twilio/Meta/Shopify-mutation/webhook capture endpoints with sensitive-header scrubbing and timing-safe admin auth, and a strictly HTML-escaped Shadow Outbox Inspector (`SHADOW SOAK — ZERO LIVE ACTIONS`).
 - `@archwayai/sender-port`: added production-safe `WebhookSinkMailProvider` (and `MailProvider` type alias) forwarding single and batched emails to an HTTP shadow sink with `Idempotency-Key` and zero in-memory retention.
 - `@archwayai/host-kit`: added fail-closed GraphQL operation classifier (`isGraphqlMutation`, `classifyGraphqlOperation`), `resolveShadowMutationsFromEnv(env)`, and `shadowMutations` interception fencing on `createFetchRouter` and `adminGraphql` so read queries reach upstream normally while mutations, subscriptions, and ambiguous/malformed documents are intercepted and forwarded to `/shopify-mutation`.
