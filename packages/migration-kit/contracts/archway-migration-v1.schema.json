@@ -1,0 +1,350 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://archway.ai/schemas/archway-migration-v1.schema.json",
+  "title": "Archway Canonical Migration Record (archway.migration.v1)",
+  "description": "Canonical line-delimited JSON (NDJSON) record contract shared between archway_migration dbt views and Archway Estate TypeScript ingestion workers for Two-Speed Migration backfills. Each NDJSON line MUST conform to exactly one entity record schema below.",
+  "oneOf": [
+    { "$ref": "#/$defs/orderRecord" },
+    { "$ref": "#/$defs/customerRecord" },
+    { "$ref": "#/$defs/eventRecord" },
+    { "$ref": "#/$defs/subscriptionRecord" },
+    { "$ref": "#/$defs/ticketRecord" },
+    { "$ref": "#/$defs/reviewRecord" }
+  ],
+  "$defs": {
+    "nullableString": {
+      "type": ["string", "null"]
+    },
+    "nullableInteger": {
+      "type": ["integer", "null"]
+    },
+    "nullableNumber": {
+      "type": ["number", "string", "null"],
+      "description": "Exact decimal values may serialize as JSON numbers or decimal strings depending on warehouse NDJSON exporter."
+    },
+    "nullableBoolean": {
+      "type": ["boolean", "null"]
+    },
+    "nullableTimestamp": {
+      "type": ["string", "null"],
+      "description": "UTC ISO-8601 / RFC 3339 or SQL timestamp string exported by BigQuery, PostgreSQL, or DuckDB (e.g. '2026-10-01T12:34:56Z' or '2026-10-01 12:34:56+00').",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}(:?[0-9]{2})?)?$"
+    },
+    "nullableJsonObject": {
+      "type": ["string", "object", "null"],
+      "description": "Canonical JSON-encoded object string emitted by SQL views (or decoded JSON object when pre-parsed)."
+    },
+    "nullableJsonArray": {
+      "type": ["string", "array", "null"],
+      "description": "Canonical JSON-encoded array string emitted by SQL views (or decoded JSON array when pre-parsed)."
+    },
+    "envelopeProperties": {
+      "contract_version": {
+        "const": "archway.migration.v1"
+      },
+      "external_id": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Stable upstream primary key cast to string."
+      },
+      "source_updated_at": {
+        "$ref": "#/$defs/nullableTimestamp",
+        "description": "Upstream modification watermark timestamp used for idempotent upsert ordering so historical backfills never overwrite newer Fast-Start API or webhook records."
+      },
+      "source_created_at": {
+        "$ref": "#/$defs/nullableTimestamp",
+        "description": "Upstream creation timestamp."
+      },
+      "is_deleted": {
+        "type": "boolean",
+        "description": "Upstream soft-delete flag mapped from _archway_deleted / _fivetran_deleted when present; false otherwise."
+      }
+    },
+    "orderRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "entity_type",
+        "source_system",
+        "external_id",
+        "source_updated_at",
+        "source_created_at",
+        "is_deleted",
+        "order_number",
+        "order_name",
+        "customer_external_id",
+        "email",
+        "currency",
+        "subtotal_minor",
+        "tax_minor",
+        "shipping_minor",
+        "discount_minor",
+        "total_minor",
+        "financial_status",
+        "fulfillment_status",
+        "cancelled_at",
+        "closed_at",
+        "tags",
+        "note",
+        "payload_json"
+      ],
+      "properties": {
+        "contract_version": { "const": "archway.migration.v1" },
+        "entity_type": { "const": "order" },
+        "source_system": { "const": "shopify" },
+        "external_id": { "type": "string", "minLength": 1 },
+        "source_updated_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "source_created_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "is_deleted": { "type": "boolean" },
+        "order_number": { "$ref": "#/$defs/nullableInteger" },
+        "order_name": { "$ref": "#/$defs/nullableString" },
+        "customer_external_id": { "$ref": "#/$defs/nullableString" },
+        "email": { "$ref": "#/$defs/nullableString" },
+        "currency": { "$ref": "#/$defs/nullableString" },
+        "subtotal_minor": { "$ref": "#/$defs/nullableInteger" },
+        "tax_minor": { "$ref": "#/$defs/nullableInteger" },
+        "shipping_minor": { "$ref": "#/$defs/nullableInteger" },
+        "discount_minor": { "$ref": "#/$defs/nullableInteger" },
+        "total_minor": { "$ref": "#/$defs/nullableInteger" },
+        "financial_status": { "$ref": "#/$defs/nullableString" },
+        "fulfillment_status": { "$ref": "#/$defs/nullableString" },
+        "cancelled_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "closed_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "tags": { "$ref": "#/$defs/nullableString" },
+        "note": { "$ref": "#/$defs/nullableString" },
+        "payload_json": { "$ref": "#/$defs/nullableJsonObject" }
+      }
+    },
+    "customerRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "entity_type",
+        "source_system",
+        "external_id",
+        "source_updated_at",
+        "source_created_at",
+        "is_deleted",
+        "email",
+        "phone",
+        "first_name",
+        "last_name",
+        "accepts_email_marketing",
+        "accepts_sms_marketing",
+        "orders_count",
+        "total_spent_minor",
+        "currency",
+        "tags",
+        "default_address_json",
+        "payload_json"
+      ],
+      "properties": {
+        "contract_version": { "const": "archway.migration.v1" },
+        "entity_type": { "const": "customer" },
+        "source_system": { "enum": ["shopify", "klaviyo"] },
+        "external_id": { "type": "string", "minLength": 1 },
+        "source_updated_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "source_created_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "is_deleted": { "type": "boolean" },
+        "email": { "$ref": "#/$defs/nullableString" },
+        "phone": { "$ref": "#/$defs/nullableString" },
+        "first_name": { "$ref": "#/$defs/nullableString" },
+        "last_name": { "$ref": "#/$defs/nullableString" },
+        "accepts_email_marketing": { "$ref": "#/$defs/nullableBoolean" },
+        "accepts_sms_marketing": { "$ref": "#/$defs/nullableBoolean" },
+        "orders_count": { "$ref": "#/$defs/nullableInteger" },
+        "total_spent_minor": { "$ref": "#/$defs/nullableInteger" },
+        "currency": { "$ref": "#/$defs/nullableString" },
+        "tags": { "$ref": "#/$defs/nullableString" },
+        "default_address_json": { "$ref": "#/$defs/nullableJsonObject" },
+        "payload_json": { "$ref": "#/$defs/nullableJsonObject" }
+      }
+    },
+    "eventRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "entity_type",
+        "source_system",
+        "external_id",
+        "source_updated_at",
+        "source_created_at",
+        "is_deleted",
+        "event_name",
+        "metric_external_id",
+        "person_external_id",
+        "campaign_external_id",
+        "flow_external_id",
+        "flow_message_external_id",
+        "occurred_at",
+        "value_amount",
+        "properties_json"
+      ],
+      "properties": {
+        "contract_version": { "const": "archway.migration.v1" },
+        "entity_type": { "const": "event" },
+        "source_system": { "const": "klaviyo" },
+        "external_id": { "type": "string", "minLength": 1 },
+        "source_updated_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "source_created_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "is_deleted": { "type": "boolean" },
+        "event_name": { "$ref": "#/$defs/nullableString" },
+        "metric_external_id": { "$ref": "#/$defs/nullableString" },
+        "person_external_id": { "$ref": "#/$defs/nullableString" },
+        "campaign_external_id": { "$ref": "#/$defs/nullableString" },
+        "flow_external_id": { "$ref": "#/$defs/nullableString" },
+        "flow_message_external_id": { "$ref": "#/$defs/nullableString" },
+        "occurred_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "value_amount": { "$ref": "#/$defs/nullableNumber" },
+        "properties_json": { "$ref": "#/$defs/nullableJsonObject" }
+      }
+    },
+    "subscriptionRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "entity_type",
+        "source_system",
+        "external_id",
+        "source_updated_at",
+        "source_created_at",
+        "is_deleted",
+        "customer_external_id",
+        "address_external_id",
+        "email",
+        "status",
+        "sku",
+        "product_title",
+        "variant_title",
+        "quantity",
+        "price_minor",
+        "currency",
+        "charge_interval_frequency",
+        "order_interval_unit",
+        "next_charge_scheduled_at",
+        "cancelled_at",
+        "cancellation_reason",
+        "payload_json"
+      ],
+      "properties": {
+        "contract_version": { "const": "archway.migration.v1" },
+        "entity_type": { "const": "subscription" },
+        "source_system": { "const": "recharge" },
+        "external_id": { "type": "string", "minLength": 1 },
+        "source_updated_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "source_created_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "is_deleted": { "type": "boolean" },
+        "customer_external_id": { "$ref": "#/$defs/nullableString" },
+        "address_external_id": { "$ref": "#/$defs/nullableString" },
+        "email": { "$ref": "#/$defs/nullableString" },
+        "status": { "$ref": "#/$defs/nullableString" },
+        "sku": { "$ref": "#/$defs/nullableString" },
+        "product_title": { "$ref": "#/$defs/nullableString" },
+        "variant_title": { "$ref": "#/$defs/nullableString" },
+        "quantity": { "$ref": "#/$defs/nullableInteger" },
+        "price_minor": { "$ref": "#/$defs/nullableInteger" },
+        "currency": { "$ref": "#/$defs/nullableString" },
+        "charge_interval_frequency": { "$ref": "#/$defs/nullableInteger" },
+        "order_interval_unit": { "$ref": "#/$defs/nullableString" },
+        "next_charge_scheduled_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "cancelled_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "cancellation_reason": { "$ref": "#/$defs/nullableString" },
+        "payload_json": { "$ref": "#/$defs/nullableJsonObject" }
+      }
+    },
+    "ticketRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "entity_type",
+        "source_system",
+        "external_id",
+        "source_updated_at",
+        "source_created_at",
+        "is_deleted",
+        "customer_external_id",
+        "customer_email",
+        "subject",
+        "channel",
+        "status",
+        "priority",
+        "assignee_email",
+        "tags_json",
+        "closed_at",
+        "last_message_at",
+        "payload_json"
+      ],
+      "properties": {
+        "contract_version": { "const": "archway.migration.v1" },
+        "entity_type": { "const": "ticket" },
+        "source_system": { "const": "gorgias" },
+        "external_id": { "type": "string", "minLength": 1 },
+        "source_updated_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "source_created_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "is_deleted": { "type": "boolean" },
+        "customer_external_id": { "$ref": "#/$defs/nullableString" },
+        "customer_email": { "$ref": "#/$defs/nullableString" },
+        "subject": { "$ref": "#/$defs/nullableString" },
+        "channel": { "$ref": "#/$defs/nullableString" },
+        "status": { "$ref": "#/$defs/nullableString" },
+        "priority": { "$ref": "#/$defs/nullableString" },
+        "assignee_email": { "$ref": "#/$defs/nullableString" },
+        "tags_json": { "$ref": "#/$defs/nullableJsonArray" },
+        "closed_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "last_message_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "payload_json": { "$ref": "#/$defs/nullableJsonObject" }
+      }
+    },
+    "reviewRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "entity_type",
+        "source_system",
+        "external_id",
+        "source_updated_at",
+        "source_created_at",
+        "is_deleted",
+        "product_external_id",
+        "product_name",
+        "reviewer_display_name",
+        "reviewer_email",
+        "rating",
+        "title",
+        "body",
+        "status",
+        "sentiment",
+        "verified_buyer",
+        "tags_json",
+        "payload_json"
+      ],
+      "properties": {
+        "contract_version": { "const": "archway.migration.v1" },
+        "entity_type": { "const": "review" },
+        "source_system": { "const": "okendo" },
+        "external_id": { "type": "string", "minLength": 1 },
+        "source_updated_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "source_created_at": { "$ref": "#/$defs/nullableTimestamp" },
+        "is_deleted": { "type": "boolean" },
+        "product_external_id": { "$ref": "#/$defs/nullableString" },
+        "product_name": { "$ref": "#/$defs/nullableString" },
+        "reviewer_display_name": { "$ref": "#/$defs/nullableString" },
+        "reviewer_email": { "$ref": "#/$defs/nullableString" },
+        "rating": { "$ref": "#/$defs/nullableInteger" },
+        "title": { "$ref": "#/$defs/nullableString" },
+        "body": { "$ref": "#/$defs/nullableString" },
+        "status": { "$ref": "#/$defs/nullableString" },
+        "sentiment": { "$ref": "#/$defs/nullableString" },
+        "verified_buyer": { "$ref": "#/$defs/nullableBoolean" },
+        "tags_json": { "$ref": "#/$defs/nullableJsonArray" },
+        "payload_json": { "$ref": "#/$defs/nullableJsonObject" }
+      }
+    }
+  }
+}

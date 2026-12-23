@@ -1,0 +1,83 @@
+{
+  "name": "@archwayai/migration-kit",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "author": "Archway AI",
+  "description": "Zero-dependency universal Two-Speed Migration backfill kit: strict archway.migration.v1 TypeScript types and runtime validator, streaming NDJSON parser, canonical idempotency keys, monotonic watermark conflict resolution, and chunked NDJSON HTTP loader CLI",
+  "keywords": [
+    "archway",
+    "migration",
+    "backfill",
+    "ndjson",
+    "dbt",
+    "dlt",
+    "watermark",
+    "idempotency",
+    "shopify",
+    "klaviyo"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "archway-migration-load": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./contract": {
+      "types": "./dist/contract.d.ts",
+      "import": "./dist/contract.js"
+    },
+    "./ndjson": {
+      "types": "./dist/ndjson.d.ts",
+      "import": "./dist/ndjson.js"
+    },
+    "./watermark": {
+      "types": "./dist/watermark.d.ts",
+      "import": "./dist/watermark.js"
+    },
+    "./loader": {
+      "types": "./dist/loader.d.ts",
+      "import": "./dist/loader.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js"
+    }
+  },
+  "files": [
+    "dist",
+    "contracts",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Archway-AI/archway-growth-kit.git",
+    "directory": "packages/migration-kit"
+  },
+  "bugs": {
+    "url": "https://github.com/Archway-AI/archway-growth-kit/issues"
+  },
+  "homepage": "https://github.com/Archway-AI/archway-growth-kit/tree/main/packages/migration-kit#readme",
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5"
+  }
+}
