@@ -228,7 +228,6 @@ describe("modular Shopify app shell (Flagship + Wedge)", () => {
     expect(reviewsPlan.value.scopesToRequest).toEqual([
       "read_customers",
       "read_fulfillments",
-      "write_discounts",
       "write_products",
     ]);
   });
