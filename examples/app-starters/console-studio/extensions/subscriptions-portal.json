@@ -1,0 +1,10 @@
+{
+  "portalLinks": [
+    {
+      "handle": "starter-console-studio-rewards-link",
+      "title": "Loyalty Console Studio Rewards",
+      "slot": "portal.cycle.after_actions",
+      "url": "https://studio.example.com/rewards"
+    }
+  ]
+}

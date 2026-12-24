@@ -1,0 +1,34 @@
+{
+  "schema": "archway.app.v1",
+  "slug": "starter-console-studio",
+  "name": "Loyalty Console Studio",
+  "version": "1.0.0",
+  "description": "Console-wide Studio app using PKCE OIDC SSO, shared Console frame navigation, optional Subscriptions portal link extension, and an agent skill.",
+  "developer": {
+    "name": "Example Labs",
+    "url": "https://example.com"
+  },
+  "homepage": "https://studio.example.com",
+  "console": {
+    "group": "engage",
+    "storeScope": "optional",
+    "studioUrl": "https://studio.example.com",
+    "redirectUris": ["https://studio.example.com/api/auth/console/callback"],
+    "allowedRoles": ["owner", "admin"],
+    "deepLinks": {
+      "overview": "/",
+      "settings": "/settings"
+    }
+  },
+  "extends": {
+    "subscriptions": {
+      "required": false,
+      "configFragments": ["extensions/subscriptions-portal.json"]
+    },
+    "agent": {
+      "required": false,
+      "mcpUrl": "https://studio.example.com/mcp",
+      "skills": ["skills/studio-ops/SKILL.md"]
+    }
+  }
+}

@@ -268,6 +268,33 @@ const PACKAGES = [
       "dist/mcp.js",
     ],
   },
+  {
+    dir: "packages/app-cli",
+    name: "@archwayai/app-cli",
+    requiredFiles: [
+      "package/LICENSE",
+      "package/NOTICE",
+      "package/README.md",
+      "package/package.json",
+      "package/dist/index.js",
+      "package/dist/index.d.ts",
+      "package/dist/manifest.js",
+      "package/dist/manifest.d.ts",
+      "package/dist/starters.js",
+      "package/dist/starters.d.ts",
+      "package/dist/dev-sync.js",
+      "package/dist/dev-sync.d.ts",
+      "package/dist/cli.js",
+      "package/dist/cli.d.ts",
+    ],
+    smokeImports: [
+      "dist/index.js",
+      "dist/manifest.js",
+      "dist/starters.js",
+      "dist/dev-sync.js",
+      "dist/cli.js",
+    ],
+  },
 ];
 
 const FORBIDDEN_PATTERNS = [

@@ -16,6 +16,7 @@ on:
           - shadow-sink
           - migration-kit
           - block-ast
+          - app-cli
         default: all
       dry_run:
         description: "Run pnpm publish --dry-run only (do not publish to npm)"
@@ -93,4 +94,7 @@ jobs:
           fi
           if [ "$TARGET" = "all" ] || [ "$TARGET" = "block-ast" ]; then
             publish_one packages/block-ast
+          fi
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "app-cli" ]; then
+            publish_one packages/app-cli
           fi

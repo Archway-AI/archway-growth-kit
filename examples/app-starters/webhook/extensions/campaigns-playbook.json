@@ -1,0 +1,68 @@
+{
+  "templates": [
+    {
+      "name": "starter-order-sync-order-synced-email",
+      "document": {
+        "schemaVersion": "archway-email-block/1",
+        "isMarketing": true,
+        "subject": "Your order is confirmed and synced",
+        "previewText": "We are preparing your shipment.",
+        "documentTheme": {
+          "backgroundColor": "#ffffff",
+          "textColor": "#111827",
+          "accentColor": "#111827",
+          "fontFamily": "Instrument Sans, Arial, sans-serif"
+        },
+        "sections": [
+          {
+            "sectionId": "sec_1",
+            "showOn": "all",
+            "blocks": [
+              {
+                "blockId": "b_body",
+                "type": "text",
+                "showOn": "all",
+                "variants": [],
+                "content": { "text": "Thanks for your order. We are preparing your shipment." }
+              },
+              {
+                "blockId": "b_footer",
+                "type": "text",
+                "showOn": "all",
+                "variants": [],
+                "content": { "text": "Unsubscribe: {{ unsubscribe_url }}" }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "flows": [
+    {
+      "name": "starter-order-sync-vip-trigger-flow",
+      "graphJson": {
+        "entryNodeId": "n_trigger",
+        "nodes": [
+          {
+            "id": "n_trigger",
+            "type": "trigger",
+            "eventName": "starter-order-sync/order_synced",
+            "next": "n_email_1"
+          },
+          {
+            "id": "n_email_1",
+            "type": "send_email",
+            "stream": "marketing",
+            "templateName": "starter-order-sync-order-synced-email",
+            "subject": "Your order is confirmed and synced",
+            "fromName": "Store Operations",
+            "fromEmail": "orders@example.com",
+            "next": "n_exit"
+          },
+          { "id": "n_exit", "type": "exit" }
+        ]
+      }
+    }
+  ]
+}

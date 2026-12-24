@@ -1,0 +1,46 @@
+{
+  "schema": "archway.app.v1",
+  "slug": "starter-order-sync",
+  "name": "Order Sync & Campaigns Bridge",
+  "version": "1.0.0",
+  "description": "Signed OAuth + webhook receiver for Archway Commerce with optional Convert thank-you block and Campaigns draft flow extensions.",
+  "developer": {
+    "name": "Example Labs",
+    "url": "https://example.com"
+  },
+  "homepage": "https://hooks.example.com",
+  "extends": {
+    "commerce": {
+      "required": true,
+      "oauth": {
+        "appUrl": "https://hooks.example.com",
+        "redirectUrls": ["https://hooks.example.com/auth/commerce/callback"],
+        "complianceUrls": {
+          "customersDataRequest": "https://hooks.example.com/webhooks/customers-data-request",
+          "customersRedact": "https://hooks.example.com/webhooks/customers-redact",
+          "shopRedact": "https://hooks.example.com/webhooks/shop-redact"
+        },
+        "scopes": ["read_orders", "read_customers"]
+      },
+      "webhooks": [
+        {
+          "topic": "orders/paid",
+          "path": "/webhooks/orders-paid"
+        },
+        {
+          "topic": "orders/cancelled",
+          "path": "/webhooks/orders-cancelled"
+        }
+      ]
+    },
+    "convert": {
+      "required": false,
+      "configFragments": ["extensions/convert-thankyou.json"]
+    },
+    "campaigns": {
+      "required": false,
+      "events": ["starter-order-sync/order_synced"],
+      "configFragments": ["extensions/campaigns-playbook.json"]
+    }
+  }
+}
