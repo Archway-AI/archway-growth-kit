@@ -1,0 +1,10 @@
+{
+  "id": "starter-vip-discount-callout",
+  "slot": "after_order_summary",
+  "order": 10,
+  "enabled": true,
+  "type": "callout_banner",
+  "tone": "info",
+  "title": "VIP Tier Discount Member Benefit",
+  "body": "Eligible cart lines receive automatic tier pricing at checkout."
+}

@@ -1,0 +1,15 @@
+{
+  "blocks": [
+    {
+      "key": "starter-order-sync-thankyou-banner",
+      "surface": "thank_you",
+      "slot": "thank_you_after_details",
+      "blockType": "callout_banner",
+      "tone": "info",
+      "displayOrder": 5,
+      "title": "Order Sync & Campaigns Bridge Order Tracking",
+      "body": "Your order has been synced with fulfillment tracking.",
+      "enabled": true
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "schema": "archway.app.v1",
+  "slug": "starter-vip-discount",
+  "name": "VIP Tier Discount",
+  "version": "1.0.0",
+  "description": "Zero-host Archway Commerce extension with a Wasm discount function, checkout callout block, customer pixel, and app-namespaced metafield.",
+  "developer": {
+    "name": "Example Labs",
+    "url": "https://example.com"
+  },
+  "extends": {
+    "commerce": {
+      "required": true,
+      "functions": [
+        {
+          "handle": "starter-vip-discount-fn",
+          "title": "VIP Tier Discount Function",
+          "target": "cart.lines.discounts.generate.run",
+          "discountClasses": ["PRODUCT", "ORDER"],
+          "wasm": "dist/discount.wasm",
+          "sha256": "53e8ee7c57899d9be081af54d620589cf9676b1bc6813c9e222dfca541ecdb2a",
+          "inputQuery": "functions/input.graphql",
+          "defaultConfiguration": {
+            "percentOff": 10
+          }
+        }
+      ],
+      "checkoutBlocks": ["blocks/vip-callout.json"],
+      "pixels": [
+        {
+          "handle": "starter-vip-discount-pixel",
+          "title": "VIP Tier Discount Attribution Pixel",
+          "source": "pixels/vip-pixel.js",
+          "sha256": "f356af0e6880e21787688fba6b980a08f7333646eaeb35c7fc726991388cf669"
+        }
+      ],
+      "metafields": [
+        {
+          "ownerType": "CUSTOMER",
+          "key": "vip_tier",
+          "type": "single_line_text_field",
+          "name": "VIP Tier"
+        }
+      ]
+    }
+  }
+}

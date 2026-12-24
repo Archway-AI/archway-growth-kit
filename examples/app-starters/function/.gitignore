@@ -1,0 +1,5 @@
+node_modules/
+dist/*
+!dist/*.wasm
+.env
+.env.local
