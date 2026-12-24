@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `@archwayai/config-kit`: initial zero-dependency Estate Config-as-Code v1 primitives (`@archwayai/config-kit/{envelope,secrets,plan,agent-pack,cli}`): RFC 8785 canonical JSON hashing, portable config envelopes, `$secretRef` guards, deterministic diff/plan/receipt contracts, default-deny permission audits, checksum-pinned `archway.agent-pack.v1` verification, and agent-native CLI envelopes.
 - `@archwayai/config-kit`: added zero-dependency multi-app Brand Stack orchestrator (`@archwayai/config-kit/stack`, `archway.stack.v1`) and injectable CLI (`@archwayai/config-kit/stack-cli`, `archway-stack` bin) supporting `validate`, `export`, `diff`, `drift`, `apply`, and `pack verify` across `rest_v1`, `connect_rpc_v1`, and `local_file_v1` adapters with `none`, `bearer`, `reviews_s2s_hmac`, and `connect_hmac_v1` auth signers, declarative cross-app checks (`equals`, `present`, `subset_of`, `host_consistent`), deterministic `stack_plan_hash` fencing, per-app derived idempotency keys (`<key>:<app>`), fail-stop apply with rollback snapshot collection, opt-in `compat: "estate-v1"` agent-pack manifest verification, and a 7-app clean-room example under `examples/brand-stack/`.
 
+### Changed
+
+- `@archwayai/host-kit`: the Shopify shell no longer requests `write_discounts` when a store turns on Reviews, which cannot create discount codes. Convert still requests it, so the app manifest is unchanged.
+
 ## [0.1.0] - 2026-12-23 (`@archwayai/migration-kit`)
 
 ### Added
