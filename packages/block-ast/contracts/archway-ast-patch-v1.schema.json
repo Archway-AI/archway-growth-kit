@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://archway.ai/schemas/archway-ast-patch-v1.schema.json",
+  "title": "Archway Surgical AST Patch Request (archway-ast-patch/1)",
+  "description": "Optimistic-concurrency surgical AST patch request applied atomically to page and email documents.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "ops"],
+  "properties": {
+    "schemaVersion": {
+      "const": "archway-ast-patch/1"
+    },
+    "expectedRevision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "ops": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/astPatchOp"
+      }
+    }
+  },
+  "$defs": {
+    "safeId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+    },
+    "safeKey": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "componentType": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]+\\.[a-z0-9_-]+@[1-9]\\d*$"
+    },
+    "semanticRole": {
+      "enum": [
+        "hero",
+        "announcement",
+        "navigation",
+        "value_props",
+        "social_proof",
+        "product_showcase",
+        "offer_bundle",
+        "quantity_breaks",
+        "comparison",
+        "editorial",
+        "faq",
+        "lead_capture",
+        "trust_bar",
+        "cta_banner",
+        "footer",
+        "custom"
+      ]
+    },
+    "showIfPredicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "op"],
+      "properties": {
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)*$"
+        },
+        "op": {
+          "enum": ["eq", "neq", "gt", "gte", "lt", "lte", "exists", "not_exists"]
+        },
+        "value": {
+          "type": ["string", "number", "boolean", "null"]
+        }
+      }
+    },
+    "astPatchOp": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "section"],
+          "properties": {
+            "op": { "const": "insert_section" },
+            "afterSectionId": { "type": ["string", "null"] },
+            "afterRole": { "$ref": "#/$defs/semanticRole" },
+            "section": { "type": "object" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "sectionId"],
+          "properties": {
+            "op": { "const": "update_section" },
+            "sectionId": { "$ref": "#/$defs/safeId" },
+            "propsPatch": { "type": "object" },
+            "variant": { "$ref": "#/$defs/safeKey" },
+            "styleOverrides": { "type": ["object", "null"] },
+            "showIf": {
+              "oneOf": [{ "$ref": "#/$defs/showIfPredicate" }, { "type": "null" }]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "targetId", "componentType", "props"],
+          "properties": {
+            "op": { "const": "swap_component" },
+            "targetId": { "$ref": "#/$defs/safeId" },
+            "componentType": { "$ref": "#/$defs/componentType" },
+            "variant": { "$ref": "#/$defs/safeKey" },
+            "props": { "type": "object" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "sectionId"],
+          "properties": {
+            "op": { "const": "move_section" },
+            "sectionId": { "$ref": "#/$defs/safeId" },
+            "toIndex": { "type": "integer", "minimum": 0 },
+            "afterSectionId": { "type": ["string", "null"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "targetId"],
+          "properties": {
+            "op": { "const": "delete_node" },
+            "targetId": { "$ref": "#/$defs/safeId" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "sectionId", "block"],
+          "properties": {
+            "op": { "const": "insert_block" },
+            "sectionId": { "$ref": "#/$defs/safeId" },
+            "afterBlockId": { "type": ["string", "null"] },
+            "block": { "type": "object" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "sectionId", "blockId"],
+          "properties": {
+            "op": { "const": "update_block" },
+            "sectionId": { "$ref": "#/$defs/safeId" },
+            "blockId": { "$ref": "#/$defs/safeId" },
+            "propsPatch": { "type": "object" },
+            "variant": { "$ref": "#/$defs/safeKey" },
+            "showIf": {
+              "oneOf": [{ "$ref": "#/$defs/showIfPredicate" }, { "type": "null" }]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "targetId", "sharedId", "versionId"],
+          "properties": {
+            "op": { "const": "bind_universal_ref" },
+            "targetId": { "$ref": "#/$defs/safeId" },
+            "sharedId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
+            },
+            "versionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "targetId"],
+          "properties": {
+            "op": { "const": "detach_universal_ref" },
+            "targetId": { "$ref": "#/$defs/safeId" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "sectionId", "experimentKey", "variantKey", "propsPatch"],
+          "properties": {
+            "op": { "const": "set_experiment_variant" },
+            "sectionId": { "$ref": "#/$defs/safeId" },
+            "experimentKey": { "$ref": "#/$defs/safeKey" },
+            "variantKey": { "$ref": "#/$defs/safeKey" },
+            "propsPatch": { "type": "object" },
+            "showIf": { "$ref": "#/$defs/showIfPredicate" },
+            "componentType": { "$ref": "#/$defs/componentType" }
+          }
+        }
+      ]
+    }
+  }
+}

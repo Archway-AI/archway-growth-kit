@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://archway.ai/schemas/archway-brand-kit-v1.schema.json",
+  "title": "Archway Brand Kit (archway-brand-kit/1)",
+  "description": "Tenant-scoped design tokens shared across web pages, landing pages, storefront embeds, and emails.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "colors", "typography", "shape"],
+  "properties": {
+    "schemaVersion": {
+      "const": "archway-brand-kit/1"
+    },
+    "colors": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bg", "surface", "fg", "mutedFg", "accent", "accentFg", "border"],
+      "properties": {
+        "bg": { "$ref": "#/$defs/hexColor" },
+        "surface": { "$ref": "#/$defs/hexColor" },
+        "fg": { "$ref": "#/$defs/hexColor" },
+        "mutedFg": { "$ref": "#/$defs/hexColor" },
+        "accent": { "$ref": "#/$defs/hexColor" },
+        "accentFg": { "$ref": "#/$defs/hexColor" },
+        "border": { "$ref": "#/$defs/hexColor" }
+      }
+    },
+    "typography": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["displayFont", "bodyFont", "scale"],
+      "properties": {
+        "displayFont": { "$ref": "#/$defs/safeFontStack" },
+        "bodyFont": { "$ref": "#/$defs/safeFontStack" },
+        "scale": {
+          "enum": ["compact", "balanced", "editorial"]
+        }
+      }
+    },
+    "shape": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["radiusCardPx", "radiusButtonPx", "density"],
+      "properties": {
+        "radiusCardPx": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 32
+        },
+        "radiusButtonPx": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 999
+        },
+        "density": {
+          "enum": ["tight", "normal", "airy"]
+        }
+      }
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "logoUrl": { "$ref": "#/$defs/publicHttpsUrl" },
+        "logoDarkUrl": { "$ref": "#/$defs/publicHttpsUrl" }
+      }
+    }
+  },
+  "$defs": {
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"
+    },
+    "safeFontStack": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "^[a-zA-Z0-9,'\"\\s_-]{1,160}$"
+    },
+    "publicHttpsUrl": {
+      "type": "string",
+      "format": "uri",
+      "minLength": 10,
+      "maxLength": 2048,
+      "pattern": "^https://[^\\s]+$"
+    }
+  }
+}

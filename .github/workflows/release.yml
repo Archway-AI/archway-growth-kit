@@ -15,6 +15,7 @@ on:
           - workflow-kit
           - shadow-sink
           - migration-kit
+          - block-ast
         default: all
       dry_run:
         description: "Run pnpm publish --dry-run only (do not publish to npm)"
@@ -89,4 +90,7 @@ jobs:
           fi
           if [ "$TARGET" = "all" ] || [ "$TARGET" = "migration-kit" ]; then
             publish_one packages/migration-kit
+          fi
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "block-ast" ]; then
+            publish_one packages/block-ast
           fi
