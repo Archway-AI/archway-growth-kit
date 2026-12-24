@@ -1,0 +1,84 @@
+{
+  "name": "@archwayai/block-ast",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "author": "Archway AI",
+  "description": "Zero-dependency Unified Archway Component & Patch System: Brand Kit, Component Manifest, Page/Email Block AST schemas, surgical lock-enforced patch engine, WCAG/showIf/security preflight linter, DOM/email signifiers, Shopify OS 2.0 & App Proxy compilers, and unified MCP tool contracts",
+  "keywords": [
+    "archway",
+    "block-ast",
+    "page-builder",
+    "email-ast",
+    "json-patch",
+    "shopify",
+    "os2",
+    "wcag",
+    "mcp",
+    "design-tokens"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./schema": {
+      "types": "./dist/schema.d.ts",
+      "import": "./dist/schema.js"
+    },
+    "./patch": {
+      "types": "./dist/patch.d.ts",
+      "import": "./dist/patch.js"
+    },
+    "./lint": {
+      "types": "./dist/lint.d.ts",
+      "import": "./dist/lint.js"
+    },
+    "./signifiers": {
+      "types": "./dist/signifiers.d.ts",
+      "import": "./dist/signifiers.js"
+    },
+    "./compilers": {
+      "types": "./dist/compilers.d.ts",
+      "import": "./dist/compilers.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "import": "./dist/mcp.js"
+    }
+  },
+  "files": [
+    "dist",
+    "contracts",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Archway-AI/archway-growth-kit.git",
+    "directory": "packages/block-ast"
+  },
+  "bugs": {
+    "url": "https://github.com/Archway-AI/archway-growth-kit/issues"
+  },
+  "homepage": "https://github.com/Archway-AI/archway-growth-kit/tree/main/packages/block-ast#readme",
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5"
+  }
+}

@@ -1,0 +1,345 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://archway.ai/schemas/archway-page-block-v1.schema.json",
+  "title": "Archway Page Block Document (archway-page-block/1)",
+  "description": "Canonical semantic page AST shared across landing pages, PDP enhancements, collection pages, and editorial pages.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "pageKey", "slug", "pageKind", "seo", "sections"],
+  "properties": {
+    "schemaVersion": {
+      "const": "archway-page-block/1"
+    },
+    "pageKey": {
+      "$ref": "#/$defs/safeKey"
+    },
+    "slug": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^/?(?:[a-z0-9]+(?:-[a-z0-9]+)*(?:/[a-z0-9]+(?:-[a-z0-9]+)*)*)?$"
+    },
+    "pageKind": {
+      "enum": ["landing_page", "pdp_enhancement", "collection_landing", "home", "editorial"]
+    },
+    "seo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 320 },
+        "ogImageUrl": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 10,
+          "maxLength": 2048,
+          "pattern": "^https://[^\\s]+$"
+        },
+        "noIndex": { "type": "boolean" }
+      }
+    },
+    "themeOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bg": { "$ref": "#/$defs/hexColor" },
+        "surface": { "$ref": "#/$defs/hexColor" },
+        "fg": { "$ref": "#/$defs/hexColor" },
+        "mutedFg": { "$ref": "#/$defs/hexColor" },
+        "accent": { "$ref": "#/$defs/hexColor" },
+        "accentFg": { "$ref": "#/$defs/hexColor" },
+        "border": { "$ref": "#/$defs/hexColor" }
+      }
+    },
+    "sections": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/pageSection"
+      }
+    }
+  },
+  "$defs": {
+    "nodeId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{1,63}$"
+    },
+    "safeKey": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "componentType": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]+\\.[a-z0-9_-]+@[1-9]\\d*$"
+    },
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"
+    },
+    "semanticRole": {
+      "enum": [
+        "hero",
+        "announcement",
+        "navigation",
+        "value_props",
+        "social_proof",
+        "product_showcase",
+        "offer_bundle",
+        "quantity_breaks",
+        "comparison",
+        "editorial",
+        "faq",
+        "lead_capture",
+        "trust_bar",
+        "cta_banner",
+        "footer",
+        "custom"
+      ]
+    },
+    "showOn": {
+      "enum": ["all", "desktop", "mobile"]
+    },
+    "showIfPredicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "op"],
+      "properties": {
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)*$"
+        },
+        "op": {
+          "enum": ["eq", "neq", "gt", "gte", "lt", "lte", "exists", "not_exists"]
+        },
+        "value": {
+          "type": ["string", "number", "boolean", "null"]
+        }
+      }
+    },
+    "universalRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sharedId", "versionId"],
+      "properties": {
+        "sharedId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
+        },
+        "versionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
+        }
+      }
+    },
+    "nodeLockPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {
+          "enum": ["unlocked", "copy_only", "style_locked", "locked"]
+        },
+        "editableProps": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    },
+    "styleOverrides": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bg": { "$ref": "#/$defs/hexColor" },
+        "surface": { "$ref": "#/$defs/hexColor" },
+        "fg": { "$ref": "#/$defs/hexColor" },
+        "accent": { "$ref": "#/$defs/hexColor" },
+        "accentFg": { "$ref": "#/$defs/hexColor" },
+        "radiusCardPx": { "type": "number", "minimum": 0, "maximum": 32 }
+      }
+    },
+    "mdxInline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string" },
+        "bold": { "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "code": { "type": "boolean" },
+        "href": { "type": "string", "maxLength": 2048 }
+      }
+    },
+    "mdxVBlock": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "level", "inline"],
+          "properties": {
+            "kind": { "const": "heading" },
+            "level": { "enum": [1, 2, 3, 4, 5, 6] },
+            "inline": { "type": "array", "items": { "$ref": "#/$defs/mdxInline" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "inline"],
+          "properties": {
+            "kind": { "enum": ["paragraph", "bulletItem", "numberedItem", "quote"] },
+            "inline": { "type": "array", "items": { "$ref": "#/$defs/mdxInline" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "language", "text"],
+          "properties": {
+            "kind": { "const": "code" },
+            "language": { "type": "string", "maxLength": 64 },
+            "text": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "src", "alt"],
+          "properties": {
+            "kind": { "const": "image" },
+            "src": { "type": "string", "maxLength": 2048 },
+            "alt": { "type": "string", "maxLength": 512 },
+            "title": { "type": "string", "maxLength": 256 },
+            "href": { "type": "string", "maxLength": 2048 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "divider" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "calloutType", "title", "inline"],
+          "properties": {
+            "kind": { "const": "callout" },
+            "calloutType": { "type": "string", "maxLength": 64 },
+            "title": { "type": "string", "maxLength": 256 },
+            "inline": { "type": "array", "items": { "$ref": "#/$defs/mdxInline" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "author", "inline"],
+          "properties": {
+            "kind": { "const": "pullquote" },
+            "author": { "type": "string", "maxLength": 160 },
+            "inline": { "type": "array", "items": { "$ref": "#/$defs/mdxInline" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "src", "alt", "caption", "width", "height"],
+          "properties": {
+            "kind": { "const": "figure" },
+            "src": { "type": "string", "maxLength": 2048 },
+            "alt": { "type": "string", "maxLength": 512 },
+            "caption": { "type": "string", "maxLength": 512 },
+            "width": { "type": "string", "maxLength": 32 },
+            "height": { "type": "string", "maxLength": 32 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": { "const": "video" },
+            "url": { "type": "string", "maxLength": 2048 }
+          }
+        }
+      ]
+    },
+    "pageBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blockId", "role", "componentType", "props"],
+      "properties": {
+        "blockId": { "$ref": "#/$defs/nodeId" },
+        "role": { "$ref": "#/$defs/semanticRole" },
+        "componentType": { "$ref": "#/$defs/componentType" },
+        "variant": { "$ref": "#/$defs/safeKey" },
+        "props": { "type": "object" },
+        "showOn": { "$ref": "#/$defs/showOn" },
+        "showIf": { "$ref": "#/$defs/showIfPredicate" },
+        "offerSlotKey": { "$ref": "#/$defs/safeKey" },
+        "mdxBody": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/mdxVBlock" }
+        },
+        "universalRef": { "$ref": "#/$defs/universalRef" },
+        "lock": { "$ref": "#/$defs/nodeLockPolicy" }
+      }
+    },
+    "sectionVariant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["variantKey", "propsPatch"],
+      "properties": {
+        "variantKey": { "$ref": "#/$defs/safeKey" },
+        "showIf": { "$ref": "#/$defs/showIfPredicate" },
+        "componentType": { "$ref": "#/$defs/componentType" },
+        "propsPatch": { "type": "object" }
+      }
+    },
+    "pageSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sectionId", "role", "slot", "componentType", "props"],
+      "properties": {
+        "sectionId": { "$ref": "#/$defs/nodeId" },
+        "role": { "$ref": "#/$defs/semanticRole" },
+        "slot": { "$ref": "#/$defs/safeKey" },
+        "componentType": { "$ref": "#/$defs/componentType" },
+        "variant": { "$ref": "#/$defs/safeKey" },
+        "props": { "type": "object" },
+        "styleOverrides": { "$ref": "#/$defs/styleOverrides" },
+        "showOn": { "$ref": "#/$defs/showOn" },
+        "showIf": { "$ref": "#/$defs/showIfPredicate" },
+        "experimentKey": { "$ref": "#/$defs/safeKey" },
+        "variants": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/sectionVariant" }
+        },
+        "universalRef": { "$ref": "#/$defs/universalRef" },
+        "blocks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/pageBlock" }
+        },
+        "lock": { "$ref": "#/$defs/nodeLockPolicy" }
+      }
+    }
+  }
+}
