@@ -1,14 +1,24 @@
 // Runtime DOM and email signifier builders, round-trip parsers, and Studio Select Mode targets.
-import type {
-  ArchwayEmailBlock,
-  ArchwayEmailSection,
-  ArchwayPageBlock,
-  ArchwayPageDocumentV1,
-  ArchwayPageSection,
-  NodeLockMode,
-  NodeLockPolicy,
-  SemanticRole,
+import {
+  DEFAULT_COPY_EDITABLE_PROPS,
+  EDITORIAL_JSX_CONTAINER_COMPONENT_TYPES,
+  RAW_OR_CODE_COMPONENT_TYPES,
+  isVisualStylePropKey,
+  type ArchwayEmailBlock,
+  type ArchwayEmailSection,
+  type ArchwayPageBlock,
+  type ArchwayPageDocumentV1,
+  type ArchwayPageSection,
+  type NodeLockMode,
+  type NodeLockPolicy,
+  type SemanticRole,
 } from "./schema.ts";
+
+const RAW_CODE_OR_CONTAINER_SET: ReadonlySet<string> = new Set<string>([
+  ...RAW_OR_CODE_COMPONENT_TYPES,
+  ...EDITORIAL_JSX_CONTAINER_COMPONENT_TYPES,
+]);
+const MAX_EMAIL_SIGNIFIER_COMMENT_LENGTH = 2048;
 
 export interface PageSectionSignifierAttributes {
   readonly "data-archway-page": string;
@@ -108,14 +118,14 @@ function unescapeHtmlAttributeValue(value: string): string {
 }
 
 /**
- * Sanitizes a token placed inside an HTML comment marker so comment breakout (`--`, `>`, `<`)
- * and whitespace delimiter smuggling are impossible.
+ * Sanitizes a token placed inside an HTML comment marker so comment breakout (`--`, `>`, `<`),
+ * Liquid delimiter reassembly (`{{`, `}}`, `{%`, `%}`), and whitespace delimiter smuggling
+ * are impossible in a single linear pass.
  */
 export function sanitizeHtmlCommentToken(value: string): string {
   return stripControls(value)
-    .replaceAll("--", "-")
-    .replaceAll("<", "")
-    .replaceAll(">", "")
+    .replace(/[<>{}%]/g, "")
+    .replace(/-{2,}/g, "-")
     .replace(/\s+/g, "_")
     .replace(/-+$/g, "");
 }
@@ -148,14 +158,21 @@ export function pageSectionAttributes(
 export function pageBlockAttributes(
   block: ArchwayPageBlock,
   slot?: string,
+  effectiveLock?: NodeLockPolicy | NodeLockMode,
 ): PageBlockSignifierAttributes {
   const resolvedSlot = slot ?? block.offerSlotKey ?? block.role;
+  const lockMode: NodeLockMode =
+    effectiveLock === undefined
+      ? (block.lock?.mode ?? "unlocked")
+      : typeof effectiveLock === "string"
+        ? effectiveLock
+        : effectiveLock.mode;
   return {
     "data-archway-block": escapeHtmlAttributeValue(block.blockId),
     "data-archway-role": escapeHtmlAttributeValue(block.role),
     "data-archway-component": escapeHtmlAttributeValue(block.componentType),
     "data-archway-slot": escapeHtmlAttributeValue(resolvedSlot),
-    "data-archway-lock": escapeHtmlAttributeValue(block.lock?.mode ?? "unlocked"),
+    "data-archway-lock": escapeHtmlAttributeValue(lockMode),
   };
 }
 
@@ -185,6 +202,9 @@ export function emailBlockComment(block: ArchwayEmailBlock): string {
   parts.push(`lock=${sanitizeHtmlCommentToken(block.lock?.mode ?? "unlocked")}`);
   return `<!-- ${parts.join(" ")} -->`;
 }
+
+export const emailSectionSignifierComment = emailSectionComment;
+export const emailBlockSignifierComment = emailBlockComment;
 
 export function parseSignifierAttributes(
   attrs:
@@ -231,18 +251,35 @@ export function parseSignifierAttributes(
 }
 
 export function parseEmailSignifierComment(comment: string): ParsedEmailSignifier | null {
-  const match = /^<!--\s*archway:(section|block)=([^\s]+)(.*?)\s*-->$/.exec(comment.trim());
-  if (!match) return null;
-  const kind = match[1] as "section" | "block";
-  const id = match[2]!;
-  const rest = match[3]!.trim();
+  if (typeof comment !== "string" || comment.length > MAX_EMAIL_SIGNIFIER_COMMENT_LENGTH) {
+    return null;
+  }
+  const trimmed = comment.trim();
+  if (!trimmed.startsWith("<!--") || !trimmed.endsWith("-->")) return null;
+  const inner = trimmed.slice(4, -3).trim();
+  if (inner.length === 0) return null;
+
+  const tokens = inner.split(/\s+/);
+  const head = tokens[0]!;
+  let kind: "section" | "block";
+  let id: string;
+  if (head.startsWith("archway:section=")) {
+    kind = "section";
+    id = head.slice("archway:section=".length);
+  } else if (head.startsWith("archway:block=")) {
+    kind = "block";
+    id = head.slice("archway:block=".length);
+  } else {
+    return null;
+  }
+  if (id.length === 0) return null;
+
   const kv = new Map<string, string>();
-  if (rest.length > 0) {
-    for (const token of rest.split(/\s+/)) {
-      const eq = token.indexOf("=");
-      if (eq > 0) {
-        kv.set(token.slice(0, eq), token.slice(eq + 1));
-      }
+  for (let i = 1; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    const eq = token.indexOf("=");
+    if (eq > 0) {
+      kv.set(token.slice(0, eq), token.slice(eq + 1));
     }
   }
 
@@ -270,23 +307,128 @@ export function parseEmailSignifierComment(comment: string): ParsedEmailSignifie
   };
 }
 
-const LOCK_RANK: Readonly<Record<NodeLockMode, number>> = {
-  unlocked: 0,
-  style_locked: 1,
-  copy_only: 2,
-  locked: 3,
-};
+function mergeLockReasons(a: string | undefined, b: string | undefined): string | undefined {
+  if (a && b && a !== b) return `${a}; ${b}`;
+  return a ?? b;
+}
 
-function resolveEffectiveLock(
+function dedupeStrings(items: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (!seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves the effective inherited lock policy orthogonally across a parent section lock
+ * and a child block lock without linear rank collapse.
+ * - Any `locked` dominates.
+ * - Two `copy_only` locks intersect their allowed editableProps.
+ * - `style_locked` combined with `copy_only` strips visual/style keys from `copy_only` editableProps
+ *   so `copy_only` can never override `style_locked`.
+ */
+export function resolveEffectiveLock(
   sectionLock: NodeLockPolicy | undefined,
   blockLock: NodeLockPolicy | undefined,
+  componentType?: string,
 ): NodeLockPolicy {
-  if (!sectionLock && !blockLock) return { mode: "unlocked" };
-  if (!blockLock) return { ...sectionLock! };
-  if (!sectionLock) return { ...blockLock };
-  return LOCK_RANK[sectionLock.mode] > LOCK_RANK[blockLock.mode]
-    ? { ...sectionLock }
-    : { ...blockLock };
+  const sMode = sectionLock?.mode ?? "unlocked";
+  const bMode = blockLock?.mode ?? "unlocked";
+
+  if (sMode === "unlocked" && bMode === "unlocked") {
+    return { mode: "unlocked" };
+  }
+  if (sMode === "locked" || bMode === "locked") {
+    const reason =
+      sMode === "locked" && bMode === "locked"
+        ? mergeLockReasons(sectionLock?.reason, blockLock?.reason)
+        : sMode === "locked"
+          ? sectionLock?.reason
+          : blockLock?.reason;
+    return { mode: "locked", ...(reason !== undefined ? { reason } : {}) };
+  }
+
+  // Raw, code, and JSX-container components fail closed:
+  // - Under `style_locked`, raw MDX and JSX container formatting rewrites are blocked, so any
+  //   `style_locked` combined with `copy_only` resolves to `locked` on non-code raw/container nodes.
+  // - Under `copy_only`, every copy_only lock in the chain must explicitly list "text".
+  if (
+    componentType !== undefined &&
+    RAW_CODE_OR_CONTAINER_SET.has(componentType) &&
+    (sMode === "copy_only" || bMode === "copy_only")
+  ) {
+    const reason = mergeLockReasons(sectionLock?.reason, blockLock?.reason);
+    if (
+      componentType !== "archway.mdx_code@1" &&
+      (sMode === "style_locked" || bMode === "style_locked")
+    ) {
+      return { mode: "locked", ...(reason !== undefined ? { reason } : {}) };
+    }
+    const sectionAllowsText =
+      sMode !== "copy_only" ||
+      (Array.isArray(sectionLock?.editableProps) && sectionLock.editableProps.includes("text"));
+    const blockAllowsText =
+      bMode !== "copy_only" ||
+      (Array.isArray(blockLock?.editableProps) && blockLock.editableProps.includes("text"));
+    if (!sectionAllowsText || !blockAllowsText) {
+      return { mode: "locked", ...(reason !== undefined ? { reason } : {}) };
+    }
+    return {
+      mode: "copy_only",
+      editableProps: ["text"],
+      ...(reason !== undefined ? { reason } : {}),
+    };
+  }
+
+  if (sMode === "unlocked") {
+    return { ...blockLock! };
+  }
+  if (bMode === "unlocked") {
+    return { ...sectionLock! };
+  }
+  if (sMode === "style_locked" && bMode === "style_locked") {
+    const reason = mergeLockReasons(sectionLock?.reason, blockLock?.reason);
+    return { mode: "style_locked", ...(reason !== undefined ? { reason } : {}) };
+  }
+  if (sMode === "copy_only" && bMode === "copy_only") {
+    const reason = mergeLockReasons(sectionLock?.reason, blockLock?.reason);
+    if (sectionLock!.editableProps === undefined && blockLock!.editableProps === undefined) {
+      return {
+        mode: "copy_only",
+        ...(reason !== undefined ? { reason } : {}),
+      };
+    }
+    const parentAllowed = new Set<string>(
+      sectionLock!.editableProps ?? DEFAULT_COPY_EDITABLE_PROPS,
+    );
+    const childList = blockLock!.editableProps ?? DEFAULT_COPY_EDITABLE_PROPS;
+    const intersected = dedupeStrings(childList.filter((k) => parentAllowed.has(k)));
+    return {
+      mode: "copy_only",
+      editableProps: intersected,
+      ...(reason !== undefined ? { reason } : {}),
+    };
+  }
+
+  // Orthogonal merge of `style_locked` + `copy_only`: preserve copy_only allowlist while stripping
+  // any visual/style prop keys (including calloutType and ordered) blocked by `style_locked`.
+  const copyLock = sMode === "copy_only" ? sectionLock! : blockLock!;
+  const styleLock = sMode === "style_locked" ? sectionLock! : blockLock!;
+  const copyList = copyLock.editableProps ?? DEFAULT_COPY_EDITABLE_PROPS;
+  const filtered = dedupeStrings(
+    copyList.filter((k) => !isVisualStylePropKey(k) && k !== "calloutType" && k !== "ordered"),
+  );
+  const reason = mergeLockReasons(styleLock.reason, copyLock.reason);
+  return {
+    mode: "copy_only",
+    editableProps: filtered,
+    ...(reason !== undefined ? { reason } : {}),
+  };
 }
 
 /**
@@ -310,7 +452,7 @@ export function buildSelectModeTarget(
       blockId: null,
       role: section.role,
       componentType: section.componentType,
-      lock: section.lock ? { ...section.lock } : { mode: "unlocked" },
+      lock: resolveEffectiveLock(undefined, section.lock, section.componentType),
     };
   }
 
@@ -323,6 +465,6 @@ export function buildSelectModeTarget(
     blockId: block.blockId,
     role: block.role,
     componentType: block.componentType,
-    lock: resolveEffectiveLock(section.lock, block.lock),
+    lock: resolveEffectiveLock(section.lock, block.lock, block.componentType),
   };
 }

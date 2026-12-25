@@ -278,6 +278,15 @@
             "kind": { "const": "video" },
             "url": { "type": "string", "maxLength": 2048 }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text"],
+          "properties": {
+            "kind": { "const": "rawMdx" },
+            "text": { "type": "string" }
+          }
         }
       ]
     },

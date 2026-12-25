@@ -280,3 +280,17 @@ export function deepEqualJson(a: unknown, b: unknown): boolean {
   }
   return true;
 }
+
+/**
+ * Strips explicit `undefined` color override entries so spreading partial theme/style
+ * overrides over Brand Kit defaults never erases base colors.
+ */
+export function omitUndefinedColorOverrides<T extends object>(overrides: T): Partial<T> {
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(overrides)) {
+    if (v !== undefined) {
+      clean[k] = v;
+    }
+  }
+  return clean as Partial<T>;
+}
