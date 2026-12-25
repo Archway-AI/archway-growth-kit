@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sha256Text } from "../src/index.ts";
+import { sanitizeEmailDocumentHtmlBlocks, sha256Text } from "../src/index.ts";
 import {
   DEFAULT_GMAIL_BLOCK_BYTES,
   DEFAULT_GMAIL_WARN_BYTES,
@@ -1647,6 +1647,8 @@ describe("preflight linter: WCAG contrast, showIf contradictions, manifest confo
         "",
       ],
       ['<CustomAnim values="#;javascript&#58;alert(1)" />', ""],
+      ["<plaintext></plaintext>", ""],
+      ["<a href=javascript&#58;alert(1)>click</a>", ""],
       ["<div hidden>\n\n    </div>", "</div>"],
     ] as const) {
       const swallowPage: ArchwayPageDocumentV1 = {
@@ -1742,6 +1744,8 @@ describe("preflight linter: WCAG contrast, showIf contradictions, manifest confo
       '<iframe srcDoc="&lt;script&gt;alert(document.domain)&lt;/script&gt;"></iframe>',
       '<svg><a><animate attributeName="href" values="#;javascript&#58;alert(1)" /><text y="20">x</text></a></svg>',
       '<CustomAnim values="#;javascript&#58;alert(1)" />',
+      "<plaintext></plaintext>",
+      "<a href=javascript&#58;alert(1)>click</a>",
     ]) {
       const containerVecPage: ArchwayPageDocumentV1 = {
         schemaVersion: PAGE_DOCUMENT_SCHEMA_VERSION,
@@ -1998,5 +2002,71 @@ describe("preflight linter: WCAG contrast, showIf contradictions, manifest confo
         ).toBe(true);
       }
     }
+
+    // Section-level archway.mdx_divider@1 in a multi-section editorial document passes representability.
+    const multiSecDivider: ArchwayPageDocumentV1 = {
+      schemaVersion: PAGE_DOCUMENT_SCHEMA_VERSION,
+      pageKey: "multi-sec-divider",
+      slug: "/blog/multi-sec-divider",
+      pageKind: "editorial",
+      seo: { title: "Divider Doc" },
+      sections: [
+        {
+          sectionId: "sec_1",
+          role: "editorial",
+          slot: "main",
+          componentType: "archway.mdx_section@1",
+          props: {},
+          blocks: [
+            {
+              blockId: "blk_p1",
+              role: "editorial",
+              componentType: "archway.mdx_paragraph@1",
+              props: { text: "Intro" },
+            },
+          ],
+        },
+        {
+          sectionId: "sec_div",
+          role: "editorial",
+          slot: "main",
+          componentType: "archway.mdx_divider@1",
+          props: {},
+        },
+      ],
+    };
+    expect(validateEditorialMdxRepresentability(multiSecDivider)).toEqual([]);
+
+    // Non-html email blocks (e.g. columns with nested cells[].html) require valid htmlCleanHash.
+    const uncleanedColumnsEmail: ArchwayEmailDocumentV1 = {
+      schemaVersion: EMAIL_DOCUMENT_SCHEMA_VERSION,
+      isMarketing: false,
+      subject: "Columns Uncleaned",
+      sections: [
+        {
+          sectionId: "sec_cols",
+          blocks: [
+            {
+              blockId: "blk_cols",
+              type: "columns",
+              content: {
+                cells: [{ html: "<p>Unsanitized cell HTML</p>" }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const colsLint = lintEmailDocument(uncleanedColumnsEmail);
+    expect(colsLint.ok).toBe(false);
+    expect(
+      colsLint.issues.some(
+        (i) => i.code === "uncleaned_html_block" && i.nodeIds.includes("blk_cols"),
+      ),
+    ).toBe(true);
+    const cleanedColumnsEmail = sanitizeEmailDocumentHtmlBlocks(uncleanedColumnsEmail, (raw) => ({
+      cleanHtml: raw,
+    }));
+    expect(lintEmailDocument(cleanedColumnsEmail).ok).toBe(true);
   });
 });

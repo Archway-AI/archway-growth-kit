@@ -613,6 +613,7 @@ const DISALLOWED_MDX_RAW_TAG_NAMES: ReadonlySet<string> = new Set([
   "foreignobject",
   "portal",
   "template",
+  "plaintext",
 ]);
 const DISALLOWED_MDX_RAW_ATTR_NAMES: ReadonlySet<string> = new Set([
   "srcdoc",
@@ -1168,6 +1169,22 @@ function checkMdxFragmentSelfContained(
               return;
             }
             attrNameBuf = "";
+            if (tc === "=") {
+              j += 1;
+              while (j < normalized.length && (normalized[j] === " " || normalized[j] === "\t")) {
+                j += 1;
+              }
+              if (j >= normalized.length || (normalized[j] !== '"' && normalized[j] !== "'")) {
+                fail(
+                  `JSX attribute values inside opening <${tagName}> tag must be quoted strings.`,
+                );
+                return;
+              }
+              attrQuote = normalized[j] as "'" | '"';
+              attrValueStart = j + 1;
+              j += 1;
+              continue;
+            }
             if (tc === ">") {
               closeTagEnd = j;
               break;
@@ -2157,9 +2174,15 @@ export function validateEditorialMdxRepresentability(
       });
     }
 
-    // Empty extra sections cannot be represented cleanly when projecting multi-section docs to flat MDX.
+    // Empty extra sections cannot be represented cleanly when projecting multi-section docs to flat MDX
+    // (section-level dividers have no props or child blocks by design and remain representable).
     const secBlocks = sec.blocks ?? [];
-    if (doc.sections.length > 1 && secBlocks.length === 0 && Object.keys(sec.props).length === 0) {
+    if (
+      doc.sections.length > 1 &&
+      secBlocks.length === 0 &&
+      Object.keys(sec.props).length === 0 &&
+      sec.componentType !== "archway.mdx_divider@1"
+    ) {
       issues.push({
         severity: "error",
         code: "unrepresentable_in_mdx",
@@ -3345,10 +3368,15 @@ export function lintEmailDocument(
         });
       }
 
-      if (blk.type === "html" && options.verifyHtmlCleanHash !== false) {
+      if (options.verifyHtmlCleanHash !== false) {
         const collectedHtml: Record<string, string> = {};
+        let htmlDepthExceeded = false;
         const collectHtmlStrings = (node: unknown, pathPrefix: string, depth = 0): void => {
-          if (depth > 64 || node === null || node === undefined || typeof node !== "object") {
+          if (depth > 64) {
+            htmlDepthExceeded = true;
+            return;
+          }
+          if (node === null || node === undefined || typeof node !== "object") {
             return;
           }
           if (Array.isArray(node)) {
@@ -3379,26 +3407,29 @@ export function lintEmailDocument(
           }
         }
         const htmlKeys = Object.keys(collectedHtml);
-        let expectedHash: string;
-        if (
-          htmlKeys.length === 1 &&
-          htmlKeys[0] === "html" &&
-          typeof content["html"] === "string"
-        ) {
-          expectedHash = sha256Text(content["html"].trim());
-        } else if (htmlKeys.length > 0) {
-          expectedHash = sha256CanonicalJson(collectedHtml);
-        } else {
-          expectedHash = sha256Text("");
-        }
-        if (!blk.htmlCleanHash || expectedHash !== blk.htmlCleanHash) {
-          issues.push({
-            severity: "error",
-            code: "uncleaned_html_block",
-            nodeIds: [blk.blockId],
-            path: `${blkPath}.htmlCleanHash`,
-            message: `HTML block "${blk.blockId}" is missing a valid htmlCleanHash matching its sanitized HTML.`,
-          });
+        if (blk.type === "html" || htmlKeys.length > 0 || htmlDepthExceeded) {
+          let expectedHash: string;
+          if (
+            blk.type === "html" &&
+            htmlKeys.length === 1 &&
+            htmlKeys[0] === "html" &&
+            typeof content["html"] === "string"
+          ) {
+            expectedHash = sha256Text(content["html"].trim());
+          } else if (htmlKeys.length > 0) {
+            expectedHash = sha256CanonicalJson(collectedHtml);
+          } else {
+            expectedHash = sha256Text("");
+          }
+          if (htmlDepthExceeded || !blk.htmlCleanHash || expectedHash !== blk.htmlCleanHash) {
+            issues.push({
+              severity: "error",
+              code: "uncleaned_html_block",
+              nodeIds: [blk.blockId],
+              path: `${blkPath}.htmlCleanHash`,
+              message: `HTML block "${blk.blockId}" is missing a valid htmlCleanHash matching its sanitized HTML.`,
+            });
+          }
         }
       }
 

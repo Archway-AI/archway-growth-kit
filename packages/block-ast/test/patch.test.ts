@@ -2517,7 +2517,9 @@ describe("surgical AST patch engine (archway-ast-patch/1)", () => {
       const nestedCells = nestedColsBlk.content?.["cells"] as
         Array<Record<string, unknown>> | undefined;
       expect(nestedCells?.[0]?.["html"]).toBe("<p>cell</p>");
-      expect(nestedColsBlk.htmlCleanHash).toBeUndefined();
+      expect(nestedColsBlk.htmlCleanHash).toBe(
+        sha256CanonicalJson({ "cells[0].html": "<p>cell</p>" }),
+      );
 
       const plainForgedBlk = openBlocks[3]!;
       expect(plainForgedBlk.htmlCleanHash).toBeUndefined();
@@ -4088,6 +4090,74 @@ describe("surgical AST patch engine (archway-ast-patch/1)", () => {
           // Non-MDX custom component with `ordered` prop keeps its own variant untouched.
           const customWidget = multiLineTextPatch.document.sections[0]!.blocks![1]!;
           expect(customWidget.variant).toBe("compact");
+        }
+
+        // Single update_block op with conflicting propsPatch.text and mdxBody text returns invalid_op.
+        const conflictingTextAndBody = applyAstPatch(styledListDoc, {
+          schemaVersion: AST_PATCH_SCHEMA_VERSION,
+          ops: [
+            {
+              op: "update_block",
+              sectionId: "sec_ed",
+              blockId: "blk_list_styled",
+              propsPatch: { text: "a\nb\nWRONG" },
+              mdxBody: [
+                { kind: "bulletItem", inline: [{ text: "a" }] },
+                { kind: "bulletItem", inline: [{ text: "b" }] },
+                { kind: "bulletItem", inline: [{ text: "c2" }] },
+              ],
+            },
+          ],
+        });
+        expect(conflictingTextAndBody.ok).toBe(false);
+        if (!conflictingTextAndBody.ok) {
+          expect(conflictingTextAndBody.errors.some((e) => e.code === "invalid_op")).toBe(true);
+        }
+
+        // copy_only multi-item list without props.items allows text-only mdxBody edit without inventing props.items.
+        const copyOnlyListDoc: ArchwayPageDocumentV1 = {
+          ...styledListDoc,
+          sections: [
+            {
+              ...styledListDoc.sections[0]!,
+              blocks: [
+                {
+                  blockId: "blk_list_copy_only",
+                  role: "editorial",
+                  componentType: "archway.mdx_list@1",
+                  lock: { mode: "copy_only" },
+                  props: { ordered: false },
+                  mdxBody: [
+                    { kind: "bulletItem", inline: [{ text: "first" }] },
+                    { kind: "bulletItem", inline: [{ text: "second" }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+        const copyOnlyListPatch = applyAstPatch(copyOnlyListDoc, {
+          schemaVersion: AST_PATCH_SCHEMA_VERSION,
+          ops: [
+            {
+              op: "update_block",
+              sectionId: "sec_ed",
+              blockId: "blk_list_copy_only",
+              mdxBody: [
+                { kind: "bulletItem", inline: [{ text: "first updated" }] },
+                { kind: "bulletItem", inline: [{ text: "second updated" }] },
+              ],
+            },
+          ],
+        });
+        expect(copyOnlyListPatch.ok).toBe(true);
+        if (copyOnlyListPatch.ok) {
+          const updated = copyOnlyListPatch.document.sections[0]!.blocks![0]!;
+          expect("items" in updated.props).toBe(false);
+          expect(updated.mdxBody).toEqual([
+            { kind: "bulletItem", inline: [{ text: "first updated" }] },
+            { kind: "bulletItem", inline: [{ text: "second updated" }] },
+          ]);
         }
       }
     }

@@ -1837,12 +1837,16 @@ function diffMdxInlineChangedKeys(
   nextInline: readonly ArchwayMdxInline[],
   changedKeys: Set<string>,
 ): void {
-  const sizeBefore = changedKeys.size;
+  let recordedForThisInline = false;
+  const recordKey = (key: string): void => {
+    changedKeys.add(key);
+    recordedForThisInline = true;
+  };
   const prevText = inlineToPlainText(prevInline);
   const nextText = inlineToPlainText(nextInline);
   const sameText = prevText === nextText;
   if (!sameText) {
-    changedKeys.add("text");
+    recordKey("text");
   }
 
   const prevRuns = normalizeInlineRuns(prevInline);
@@ -1853,12 +1857,12 @@ function diffMdxInlineChangedKeys(
     const prevRunFlags = prevRuns.map((r) => r[flag]);
     const nextRunFlags = nextRuns.map((r) => r[flag]);
     if (!deepEqualJson(prevRunFlags, nextRunFlags)) {
-      changedKeys.add(emitKey);
+      recordKey(emitKey);
     } else if (
       sameText &&
       !deepEqualJson(inlineFlagIntervals(prevInline, flag), inlineFlagIntervals(nextInline, flag))
     ) {
-      changedKeys.add(emitKey);
+      recordKey(emitKey);
     }
   }
 
@@ -1867,20 +1871,20 @@ function diffMdxInlineChangedKeys(
   const prevHasLink = prevRuns.map((r) => r.href !== null);
   const nextHasLink = nextRuns.map((r) => r.href !== null);
   if (!deepEqualJson(prevHrefVals, nextHrefVals)) {
-    changedKeys.add("href");
+    recordKey("href");
     if (!deepEqualJson(prevHasLink, nextHasLink)) {
-      changedKeys.add("inlineStyle");
+      recordKey("inlineStyle");
     }
   } else if (
     sameText &&
     !deepEqualJson(inlineFlagIntervals(prevInline, "href"), inlineFlagIntervals(nextInline, "href"))
   ) {
-    changedKeys.add("href");
-    changedKeys.add("inlineStyle");
+    recordKey("href");
+    recordKey("inlineStyle");
   }
 
-  // Fail-closed backstop: if normalized inline runs still differ yet no key was recorded, emit a visual change key.
-  if (changedKeys.size === sizeBefore && !deepEqualJson(prevRuns, nextRuns)) {
+  // Fail-closed backstop: if normalized inline runs still differ yet no key was recorded for this item, emit a visual change key.
+  if (!recordedForThisInline && !deepEqualJson(prevRuns, nextRuns)) {
     changedKeys.add("inlineStyle");
   }
 }
@@ -2567,7 +2571,7 @@ function syncPropsAndVariantFromMdxBody(
     const plainItems = mdxBody.map((item) =>
       inlineToPlainText((item as { readonly inline: readonly ArchwayMdxInline[] }).inline),
     );
-    if (hasOwn(props, "items") || mdxBody.length > 1) {
+    if (hasOwn(props, "items")) {
       props["items"] = plainItems;
     }
     if (mdxBody.length === 1) {
@@ -2967,21 +2971,193 @@ function runHtmlSanitizerOnEmailBlock(
     }
   }
 
-  if (blk["type"] === "html") {
-    const htmlKeys = Object.keys(collectedAllHtml);
-    if (
-      htmlKeys.length === 1 &&
-      htmlKeys[0] === "html" &&
-      isPlainObject(blk["content"]) &&
-      typeof blk["content"]["html"] === "string"
-    ) {
-      blk["htmlCleanHash"] = sha256Text(blk["content"]["html"].trim());
-    } else if (htmlKeys.length > 0) {
-      blk["htmlCleanHash"] = sha256CanonicalJson(collectedAllHtml);
-    }
+  const htmlKeys = Object.keys(collectedAllHtml);
+  if (
+    blk["type"] === "html" &&
+    htmlKeys.length === 1 &&
+    htmlKeys[0] === "html" &&
+    isPlainObject(blk["content"]) &&
+    typeof blk["content"]["html"] === "string"
+  ) {
+    blk["htmlCleanHash"] = sha256Text(blk["content"]["html"].trim());
+  } else if (htmlKeys.length > 0) {
+    blk["htmlCleanHash"] = sha256CanonicalJson(collectedAllHtml);
   }
 
   return null;
+}
+
+function stringArraysEqual(a: readonly unknown[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function findConflictingPropsPatchVsMdxBody(
+  componentType: string | undefined,
+  propsPatch: Readonly<Record<string, unknown>>,
+  mdxBody: readonly ArchwayMdxVBlock[],
+): string | null {
+  if (mdxBody.length === 0) return null;
+  const isContainer =
+    componentType !== undefined && EDITORIAL_JSX_CONTAINER_COMPONENT_SET.has(componentType);
+
+  if (mdxBody.every((item) => item.kind === "bulletItem" || item.kind === "numberedItem")) {
+    const plainItems = mdxBody.map((item) =>
+      inlineToPlainText((item as { readonly inline: readonly ArchwayMdxInline[] }).inline),
+    );
+    if (
+      hasOwn(propsPatch, "items") &&
+      Array.isArray(propsPatch["items"]) &&
+      !stringArraysEqual(propsPatch["items"], plainItems)
+    ) {
+      return "propsPatch.items conflicts with mdxBody list items in update_block.";
+    }
+    if (hasOwn(propsPatch, "text") && typeof propsPatch["text"] === "string") {
+      const expectedText = plainItems.join("\n");
+      const patchedLines = propsPatch["text"].split(/\r?\n/);
+      if (propsPatch["text"] !== expectedText && !stringArraysEqual(patchedLines, plainItems)) {
+        return "propsPatch.text conflicts with mdxBody list text in update_block.";
+      }
+    }
+    return null;
+  }
+
+  if (mdxBody.length !== 1) return null;
+  const vb = mdxBody[0]!;
+  if (isContainer) {
+    const itemText =
+      "inline" in vb
+        ? inlineToPlainText(vb.inline)
+        : vb.kind === "code" || vb.kind === "rawMdx"
+          ? vb.text
+          : undefined;
+    for (const k of ["text", "body"] as const) {
+      if (
+        hasOwn(propsPatch, k) &&
+        typeof propsPatch[k] === "string" &&
+        propsPatch[k] !== itemText
+      ) {
+        return `propsPatch.${k} conflicts with mdxBody[0] content in update_block.`;
+      }
+    }
+    return null;
+  }
+
+  switch (vb.kind) {
+    case "heading": {
+      const plain = inlineToPlainText(vb.inline);
+      if (typeof propsPatch["text"] === "string" && propsPatch["text"] !== plain) {
+        return "propsPatch.text conflicts with mdxBody[0] heading text in update_block.";
+      }
+      if (typeof propsPatch["level"] === "number" && propsPatch["level"] !== vb.level) {
+        return "propsPatch.level conflicts with mdxBody[0].level in update_block.";
+      }
+      return null;
+    }
+    case "paragraph":
+    case "quote": {
+      const plain = inlineToPlainText(vb.inline);
+      for (const k of ["text", "body"] as const) {
+        if (typeof propsPatch[k] === "string" && propsPatch[k] !== plain) {
+          return `propsPatch.${k} conflicts with mdxBody[0] inline text in update_block.`;
+        }
+      }
+      return null;
+    }
+    case "code": {
+      for (const k of ["text", "code"] as const) {
+        if (typeof propsPatch[k] === "string" && propsPatch[k] !== vb.text) {
+          return `propsPatch.${k} conflicts with mdxBody[0] code text in update_block.`;
+        }
+      }
+      if (typeof propsPatch["language"] === "string" && propsPatch["language"] !== vb.language) {
+        return "propsPatch.language conflicts with mdxBody[0].language in update_block.";
+      }
+      return null;
+    }
+    case "rawMdx": {
+      for (const k of ["text", "body"] as const) {
+        if (typeof propsPatch[k] === "string" && propsPatch[k] !== vb.text) {
+          return `propsPatch.${k} conflicts with mdxBody[0] rawMdx text in update_block.`;
+        }
+      }
+      return null;
+    }
+    case "callout": {
+      const plain = inlineToPlainText(vb.inline);
+      for (const k of ["text", "body"] as const) {
+        if (typeof propsPatch[k] === "string" && propsPatch[k] !== plain) {
+          return `propsPatch.${k} conflicts with mdxBody[0] callout text in update_block.`;
+        }
+      }
+      if (typeof propsPatch["title"] === "string" && propsPatch["title"] !== vb.title) {
+        return "propsPatch.title conflicts with mdxBody[0].title in update_block.";
+      }
+      return null;
+    }
+    case "pullquote": {
+      const plain = inlineToPlainText(vb.inline);
+      for (const k of ["text", "quote", "body"] as const) {
+        if (typeof propsPatch[k] === "string" && propsPatch[k] !== plain) {
+          return `propsPatch.${k} conflicts with mdxBody[0] pullquote text in update_block.`;
+        }
+      }
+      if (typeof propsPatch["author"] === "string" && propsPatch["author"] !== vb.author) {
+        return "propsPatch.author conflicts with mdxBody[0].author in update_block.";
+      }
+      return null;
+    }
+    case "image": {
+      for (const k of ["src", "imageUrl"] as const) {
+        if (typeof propsPatch[k] === "string" && propsPatch[k] !== vb.src) {
+          return `propsPatch.${k} conflicts with mdxBody[0].src in update_block.`;
+        }
+      }
+      if (typeof propsPatch["alt"] === "string" && propsPatch["alt"] !== vb.alt) {
+        return "propsPatch.alt conflicts with mdxBody[0].alt in update_block.";
+      }
+      if (typeof propsPatch["title"] === "string" && propsPatch["title"] !== vb.title) {
+        return "propsPatch.title conflicts with mdxBody[0].title in update_block.";
+      }
+      if (typeof propsPatch["href"] === "string" && propsPatch["href"] !== vb.href) {
+        return "propsPatch.href conflicts with mdxBody[0].href in update_block.";
+      }
+      return null;
+    }
+    case "figure": {
+      for (const k of ["src", "imageUrl"] as const) {
+        if (typeof propsPatch[k] === "string" && propsPatch[k] !== vb.src) {
+          return `propsPatch.${k} conflicts with mdxBody[0].src in update_block.`;
+        }
+      }
+      if (typeof propsPatch["alt"] === "string" && propsPatch["alt"] !== vb.alt) {
+        return "propsPatch.alt conflicts with mdxBody[0].alt in update_block.";
+      }
+      if (typeof propsPatch["caption"] === "string" && propsPatch["caption"] !== vb.caption) {
+        return "propsPatch.caption conflicts with mdxBody[0].caption in update_block.";
+      }
+      if (typeof propsPatch["width"] === "string" && propsPatch["width"] !== vb.width) {
+        return "propsPatch.width conflicts with mdxBody[0].width in update_block.";
+      }
+      if (typeof propsPatch["height"] === "string" && propsPatch["height"] !== vb.height) {
+        return "propsPatch.height conflicts with mdxBody[0].height in update_block.";
+      }
+      return null;
+    }
+    case "video": {
+      if (typeof propsPatch["url"] === "string" && propsPatch["url"] !== vb.url) {
+        return "propsPatch.url conflicts with mdxBody[0].url in update_block.";
+      }
+      return null;
+    }
+    case "divider":
+    case "bulletItem":
+    case "numberedItem":
+      return null;
+  }
 }
 
 /**
@@ -4549,6 +4725,26 @@ export function applyAstPatch<TDoc extends ArchwayDocumentV1>(
               };
             }
           }
+          if (op.propsPatch !== undefined && op.mdxBody !== undefined) {
+            const propsMdxConflict = findConflictingPropsPatchVsMdxBody(
+              compType,
+              op.propsPatch,
+              op.mdxBody,
+            );
+            if (propsMdxConflict !== null) {
+              return {
+                ok: false,
+                errors: [
+                  {
+                    code: "invalid_op",
+                    opIndex,
+                    nodeId: op.blockId,
+                    message: propsMdxConflict,
+                  },
+                ],
+              };
+            }
+          }
         }
 
         if (op.propsPatch !== undefined) {
@@ -4563,7 +4759,11 @@ export function applyAstPatch<TDoc extends ArchwayDocumentV1>(
           syncPropsAndVariantFromMdxBody(blk, prevMdxSnapshot);
         }
         let flattenedRichInline = false;
-        if (isPage && (op.propsPatch !== undefined || op.variant !== undefined)) {
+        if (
+          isPage &&
+          op.mdxBody === undefined &&
+          (op.propsPatch !== undefined || op.variant !== undefined)
+        ) {
           flattenedRichInline = syncMdxBodyFromPropsAndVariant(blk, op.propsPatch, op.variant);
         }
 
