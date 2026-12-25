@@ -14,6 +14,12 @@
       "type": "integer",
       "minimum": 0
     },
+    "expectedStoreRevision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
+    },
     "idempotencyKey": {
       "type": "string",
       "minLength": 1,
@@ -105,6 +111,7 @@
             "propsPatch": { "type": "object" },
             "variant": { "$ref": "#/$defs/safeKey" },
             "styleOverrides": { "type": ["object", "null"] },
+            "layout": { "type": ["object", "null"] },
             "showIf": {
               "oneOf": [{ "$ref": "#/$defs/showIfPredicate" }, { "type": "null" }]
             }
@@ -163,6 +170,15 @@
             "blockId": { "$ref": "#/$defs/safeId" },
             "propsPatch": { "type": "object" },
             "variant": { "$ref": "#/$defs/safeKey" },
+            "mdxBody": { "type": "array", "items": { "type": "object" } },
+            "style": { "type": ["object", "null"] },
+            "column": {
+              "oneOf": [
+                { "type": "integer", "minimum": 0, "maximum": 11 },
+                { "$ref": "#/$defs/safeKey" },
+                { "type": "null" }
+              ]
+            },
             "showIf": {
               "oneOf": [{ "$ref": "#/$defs/showIfPredicate" }, { "type": "null" }]
             }

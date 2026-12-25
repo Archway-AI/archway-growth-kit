@@ -1,9 +1,10 @@
 // Unified MCP tool definitions, argument validators, JSON-string coercion, and live skills helpers.
 import { hasControlChar, hasOwn, inspectObjectSafety, isPlainObject } from "./internal.ts";
-import { validateAstPatchRequest } from "./patch.ts";
+import { isSafeStoreRevision, validateAstPatchRequest } from "./patch.ts";
 import {
   THEME_ADAPTERS,
   isSafeRefId,
+  type UrlValidationPolicy,
   type ValidationIssue,
   type ValidationResult,
 } from "./schema.ts";
@@ -54,6 +55,12 @@ const PATCH_REQUEST_INLINE_SCHEMA = {
   properties: {
     schemaVersion: { const: "archway-ast-patch/1" },
     expectedRevision: { type: "integer", minimum: 0 },
+    expectedStoreRevision: {
+      type: "string",
+      minLength: 1,
+      maxLength: 128,
+      pattern: "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+    },
     idempotencyKey: { type: "string", minLength: 1, maxLength: 128 },
     ops: {
       type: "array",
@@ -172,7 +179,7 @@ export const UNIFIED_BLOCK_AST_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "archway_document_publish",
     title: "Publish Validated Document Revision",
     description:
-      "Publishes a preflight-validated draft revision using an explicit approvalToken and expectedRevision.",
+      "Publishes a preflight-validated draft revision using an explicit approvalToken and expectedRevision or expectedStoreRevision.",
     mode: "governed_write",
     annotations: {
       readOnlyHint: false,
@@ -184,12 +191,18 @@ export const UNIFIED_BLOCK_AST_MCP_TOOLS: readonly McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       additionalProperties: false,
-      required: ["shopId", "documentKind", "documentId", "expectedRevision", "approvalToken"],
+      required: ["shopId", "documentKind", "documentId", "approvalToken"],
       properties: {
         shopId: { type: "string", minLength: 1, maxLength: 128 },
         documentKind: DOCUMENT_KIND_SCHEMA,
         documentId: { type: "string", minLength: 1, maxLength: 128 },
         expectedRevision: { type: "integer", minimum: 0 },
+        expectedStoreRevision: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          pattern: "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
+        },
         approvalToken: { type: "string", minLength: 1, maxLength: 4096 },
         target: {
           type: "string",
@@ -280,12 +293,135 @@ export type CoerceStructuredToolArgsResult =
       readonly errors: readonly ValidationIssue[];
     };
 
+const NON_STRING_PRIMITIVE_TYPES: ReadonlySet<string> = new Set([
+  "number",
+  "integer",
+  "boolean",
+  "null",
+]);
+
+function isExplicitNonStringPrimitiveSchema(schema: unknown): boolean {
+  if (schema === false) return true;
+  if (!isPlainObject(schema)) return false;
+  const rawType = schema["type"];
+  if (typeof rawType === "string") {
+    return NON_STRING_PRIMITIVE_TYPES.has(rawType);
+  }
+  if (Array.isArray(rawType) && rawType.length > 0) {
+    return rawType.every((t) => typeof t === "string" && NON_STRING_PRIMITIVE_TYPES.has(t));
+  }
+  if (hasOwn(schema, "const") && typeof schema["const"] !== "string") {
+    return true;
+  }
+  if (
+    Array.isArray(schema["enum"]) &&
+    schema["enum"].length > 0 &&
+    schema["enum"].every((v) => typeof v !== "string")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function inferStructuredKindFromPropertySchema(
+  propSchema: unknown,
+  depth = 0,
+): ExpectedStructuredKind | "string_or_ambiguous" | null {
+  if (depth > 8 || !isPlainObject(propSchema)) return null;
+
+  if (typeof propSchema["const"] === "string") {
+    return "string_or_ambiguous";
+  }
+  if (Array.isArray(propSchema["enum"]) && propSchema["enum"].some((v) => typeof v === "string")) {
+    return "string_or_ambiguous";
+  }
+
+  const rawType = propSchema["type"];
+  if (typeof rawType === "string") {
+    if (rawType === "object" || rawType === "array") return rawType;
+    if (rawType === "string") return "string_or_ambiguous";
+    return null;
+  }
+  if (Array.isArray(rawType)) {
+    const types = rawType.filter((t): t is string => typeof t === "string");
+    if (types.includes("string")) return "string_or_ambiguous";
+    const hasObject = types.includes("object");
+    const hasArray = types.includes("array");
+    if (hasObject && hasArray) return "string_or_ambiguous";
+    if (hasObject) return "object";
+    if (hasArray) return "array";
+    return null;
+  }
+
+  // Handle JSON Schema `anyOf` / `oneOf` unions (e.g. Zod v4 `io: "input"` nullable or union schemas).
+  for (const branchKey of ["anyOf", "oneOf"] as const) {
+    const branches = propSchema[branchKey];
+    if (!Array.isArray(branches) || branches.length === 0) continue;
+    let foundKind: ExpectedStructuredKind | null = null;
+    for (const branch of branches) {
+      const k = inferStructuredKindFromPropertySchema(branch, depth + 1);
+      if (k === "string_or_ambiguous") return "string_or_ambiguous";
+      if (k === null) {
+        if (!isExplicitNonStringPrimitiveSchema(branch)) {
+          return "string_or_ambiguous";
+        }
+        continue;
+      }
+      if (foundKind !== null && foundKind !== k) return "string_or_ambiguous";
+      foundKind = k;
+    }
+    if (foundKind !== null) return foundKind;
+  }
+
+  if (hasOwn(propSchema, "$ref") || hasOwn(propSchema, "allOf")) {
+    return null;
+  }
+
+  // Schema with properties/items without explicit `type` implies object/array unless string-accepting.
+  if (isPlainObject(propSchema["properties"])) return "object";
+  if (isPlainObject(propSchema["items"])) return "array";
+  return null;
+}
+
 /**
- * Safely decodes JSON-stringified object/array MCP tool arguments one level deep when a
- * caller LLM serializes structured fields as JSON strings. Rejects prototype-pollution keys
- * (`__proto__`, `constructor`, `prototype`), malformed JSON, and mismatched JSON shapes.
+ * Extracts top-level structured (`"object"` / `"array"`) argument expectations from an input-side
+ * JSON Schema (such as Zod v4 `toJSONSchema({ io: "input" })` or an MCP tool's `inputSchema`).
+ * Properties that also accept `"string"` on the input side are intentionally excluded so string
+ * inputs and transforming string schemas are never mis-decoded.
  */
-export function coerceStructuredToolArgs(
+export function extractStructuredArgKindsFromJsonSchema(
+  inputSchema: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, ExpectedStructuredKind>> {
+  const result: Record<string, ExpectedStructuredKind> = {};
+  if (!isPlainObject(inputSchema) || !isPlainObject(inputSchema["properties"])) {
+    return result;
+  }
+  for (const [key, propSchema] of Object.entries(inputSchema["properties"])) {
+    const inferred = inferStructuredKindFromPropertySchema(propSchema);
+    if (inferred === "object" || inferred === "array") {
+      result[key] = inferred;
+    }
+  }
+  return result;
+}
+
+function isInputJsonSchema(value: Readonly<Record<string, unknown>>): boolean {
+  if (value["type"] !== "object") return false;
+  if (isPlainObject(value["properties"])) return true;
+  const entries = Object.entries(value);
+  if (entries.length === 1) return true; // Bare `{ type: "object" }`
+  // A kind map has exclusively `"object"` / `"array"` string values; any non-kind-map value implies JSON Schema.
+  return entries.some(([k, v]) => k !== "type" && v !== "object" && v !== "array");
+}
+
+/**
+ * Safely decodes JSON-stringified object/array MCP tool arguments exactly one level deep when a
+ * caller LLM serializes structured fields as JSON strings. Accepts either an explicit map of
+ * `{ [argKey]: "object" | "array" }` OR an input-side JSON Schema object (`{ type: "object", properties }`).
+ * Never double-parses strings; rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`),
+ * malformed JSON, and mismatched JSON shapes.
+ */
+function coerceWithExpectedKinds(
   rawArgs: unknown,
   expectedKinds: Readonly<Record<string, ExpectedStructuredKind>>,
 ): CoerceStructuredToolArgsResult {
@@ -368,6 +504,31 @@ export function coerceStructuredToolArgs(
   return { ok: true, value: out, coercedKeys };
 }
 
+export function coerceStructuredToolArgs(
+  rawArgs: unknown,
+  expectedKindsOrSchema:
+    Readonly<Record<string, ExpectedStructuredKind>> | Readonly<Record<string, unknown>>,
+): CoerceStructuredToolArgsResult {
+  const expectedKinds: Readonly<Record<string, ExpectedStructuredKind>> = isInputJsonSchema(
+    expectedKindsOrSchema,
+  )
+    ? extractStructuredArgKindsFromJsonSchema(expectedKindsOrSchema)
+    : (expectedKindsOrSchema as Readonly<Record<string, ExpectedStructuredKind>>);
+  return coerceWithExpectedKinds(rawArgs, expectedKinds);
+}
+
+/**
+ * Schema-driven single-level JSON-string coercion helper for MCP tools.
+ * Inspects the tool's input-side JSON Schema (e.g. Zod v4 `io: "input"` schema) and decodes only
+ * properties strictly expecting `"object"` or `"array"` (never double-parsing, never coercing string inputs).
+ */
+export function coerceMcpToolArgs(
+  rawArgs: unknown,
+  inputSchema: Readonly<Record<string, unknown>>,
+): CoerceStructuredToolArgsResult {
+  return coerceWithExpectedKinds(rawArgs, extractStructuredArgKindsFromJsonSchema(inputSchema));
+}
+
 // --- Unified MCP Tool Argument Validator ---
 
 const SKILL_NAME_RE = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -382,6 +543,7 @@ const THEME_ADAPTER_SET: ReadonlySet<string> = new Set(THEME_ADAPTERS);
 
 export interface ValidateMcpArgsOptions {
   readonly coerceStructuredStrings?: boolean;
+  readonly urlPolicy?: UrlValidationPolicy;
 }
 
 function checkUnknownToolKeys(
@@ -406,13 +568,13 @@ export function validateUnifiedMcpToolArguments(
   options: ValidateMcpArgsOptions = {},
 ): ValidationResult<Readonly<Record<string, unknown>>> {
   let workingArgs = rawArgs;
-  if (
-    options.coerceStructuredStrings === true &&
-    (toolName === "archway_document_patch_dry_run" || toolName === "archway_document_patch_apply")
-  ) {
-    const coerced = coerceStructuredToolArgs(rawArgs, { patch: "object" });
-    if (!coerced.ok) return coerced;
-    workingArgs = coerced.value;
+  if (options.coerceStructuredStrings === true) {
+    const toolDef = TOOL_BY_NAME.get(toolName);
+    if (toolDef) {
+      const coerced = coerceMcpToolArgs(rawArgs, toolDef.inputSchema);
+      if (!coerced.ok) return coerced;
+      workingArgs = coerced.value;
+    }
   }
 
   const safety = inspectObjectSafety(workingArgs, "args");
@@ -523,7 +685,11 @@ export function validateUnifiedMcpToolArguments(
       checkShopId();
       checkDocumentKind(true);
       checkDocumentId();
-      const patchRes = validateAstPatchRequest(workingArgs["patch"], "args.patch");
+      const patchRes = validateAstPatchRequest(
+        workingArgs["patch"],
+        "args.patch",
+        options.urlPolicy !== undefined ? { urlPolicy: options.urlPolicy } : {},
+      );
       if (!patchRes.ok) errors.push(...patchRes.errors);
       break;
     }
@@ -549,14 +715,22 @@ export function validateUnifiedMcpToolArguments(
           message: "idempotencyKey must be a non-empty string up to 128 chars.",
         });
       }
-      const patchRes = validateAstPatchRequest(workingArgs["patch"], "args.patch");
+      const patchRes = validateAstPatchRequest(
+        workingArgs["patch"],
+        "args.patch",
+        options.urlPolicy !== undefined ? { urlPolicy: options.urlPolicy } : {},
+      );
       if (!patchRes.ok) {
         errors.push(...patchRes.errors);
-      } else if (patchRes.value.expectedRevision === undefined) {
+      } else if (
+        patchRes.value.expectedRevision === undefined &&
+        patchRes.value.expectedStoreRevision === undefined
+      ) {
         errors.push({
           path: "args.patch.expectedRevision",
           code: "missing_required_field",
-          message: "archway_document_patch_apply requires patch.expectedRevision for CAS safety.",
+          message:
+            "archway_document_patch_apply requires patch.expectedRevision or patch.expectedStoreRevision for CAS safety.",
         });
       }
       break;
@@ -569,6 +743,7 @@ export function validateUnifiedMcpToolArguments(
           "documentKind",
           "documentId",
           "expectedRevision",
+          "expectedStoreRevision",
           "approvalToken",
           "target",
         ]),
@@ -577,13 +752,38 @@ export function validateUnifiedMcpToolArguments(
       checkShopId();
       checkDocumentKind(true);
       checkDocumentId();
-      const rev = workingArgs["expectedRevision"];
-      if (typeof rev !== "number" || !Number.isSafeInteger(rev) || rev < 0) {
+      const hasRev =
+        hasOwn(workingArgs, "expectedRevision") && workingArgs["expectedRevision"] !== undefined;
+      const hasStoreRev =
+        hasOwn(workingArgs, "expectedStoreRevision") &&
+        workingArgs["expectedStoreRevision"] !== undefined;
+      if (!hasRev && !hasStoreRev) {
         errors.push({
           path: "args.expectedRevision",
-          code: "invalid_type",
-          message: "expectedRevision must be a non-negative integer.",
+          code: "required",
+          message:
+            "archway_document_publish requires expectedRevision or expectedStoreRevision for CAS safety.",
         });
+      }
+      if (hasRev) {
+        const rev = workingArgs["expectedRevision"];
+        if (typeof rev !== "number" || !Number.isSafeInteger(rev) || rev < 0) {
+          errors.push({
+            path: "args.expectedRevision",
+            code: "invalid_type",
+            message: "expectedRevision must be a non-negative integer.",
+          });
+        }
+      }
+      if (hasStoreRev) {
+        const srev = workingArgs["expectedStoreRevision"];
+        if (typeof srev !== "string" || !isSafeStoreRevision(srev)) {
+          errors.push({
+            path: "args.expectedStoreRevision",
+            code: "invalid_type",
+            message: "expectedStoreRevision must be a safe opaque store revision string.",
+          });
+        }
       }
       const tok = workingArgs["approvalToken"];
       if (

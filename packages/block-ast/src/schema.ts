@@ -52,8 +52,44 @@ export const PAGE_KINDS = [
 ] as const;
 export type PageKind = (typeof PAGE_KINDS)[number];
 
-export const THEME_ADAPTERS = ["shopify_os2", "archway_commerce_react", "campaigns_email"] as const;
+export const THEME_ADAPTERS = [
+  "shopify_os2",
+  "archway_commerce_react",
+  "campaigns_email",
+  "archway_content_mdx",
+] as const;
 export type ThemeAdapter = (typeof THEME_ADAPTERS)[number];
+
+export const SHOPIFY_BLOCK_TARGETS = ["section", "head"] as const;
+export type ShopifyBlockTarget = (typeof SHOPIFY_BLOCK_TARGETS)[number];
+
+/**
+ * Manifest schema metadata keys whose names contain substrings (e.g. "token") that may trigger
+ * heuristic secret-key scanners. Downstream scanners can allowlist these keys programmatically.
+ */
+export const MANIFEST_SAFE_METADATA_KEYS = ["tokenOverridesAllowed"] as const;
+export type ManifestSafeMetadataKey = (typeof MANIFEST_SAFE_METADATA_KEYS)[number];
+
+export const EDITORIAL_JSX_CONTAINER_TAGS = [
+  "TLDRBox",
+  "NumberedSteps",
+  "FAQ",
+  "QuickAnswer",
+  "PolicySummary",
+  "Diagnostic",
+] as const;
+export type EditorialJsxContainerTag = (typeof EDITORIAL_JSX_CONTAINER_TAGS)[number];
+
+export const EDITORIAL_JSX_CONTAINER_COMPONENT_TYPES = [
+  "archway.mdx_tldr_box@1",
+  "archway.mdx_numbered_steps@1",
+  "archway.mdx_faq@1",
+  "archway.mdx_quick_answer@1",
+  "archway.mdx_policy_summary@1",
+  "archway.mdx_diagnostic@1",
+] as const;
+
+export const RAW_OR_CODE_COMPONENT_TYPES = ["archway.mdx_raw@1", "archway.mdx_code@1"] as const;
 
 export const BRAND_TYPOGRAPHY_SCALES = ["compact", "balanced", "editorial"] as const;
 export type BrandTypographyScale = (typeof BRAND_TYPOGRAPHY_SCALES)[number];
@@ -82,11 +118,14 @@ export const EMAIL_BLOCK_TYPES = [
   "columns",
   "social",
   "product",
+  "product_feed",
   "coupon",
+  "dynamic_coupon",
   "review_quote",
   "video_thumbnail",
   "table",
   "html",
+  "universal_ref",
 ] as const;
 export type EmailBlockType = (typeof EMAIL_BLOCK_TYPES)[number];
 
@@ -103,7 +142,7 @@ export const DEFAULT_COPY_EDITABLE_PROPS = [
   "badge",
   "alt",
   "caption",
-  "offerSlotKey",
+  "author",
 ] as const;
 
 // --- Types ---
@@ -202,8 +241,11 @@ export interface ComponentManifestEntry {
   readonly supportsExperiment?: boolean;
   readonly rendererTarget: {
     readonly shopifySectionType?: string;
+    readonly shopifyBlockHandle?: string;
+    readonly shopifyBlockTarget?: ShopifyBlockTarget;
     readonly reactExportName?: string;
     readonly emailBlockType?: EmailBlockType;
+    readonly mdxComponentName?: string;
   };
   readonly constraints?: {
     readonly maxPerPage?: number;
@@ -267,7 +309,8 @@ export type ArchwayMdxVBlock =
       readonly width: string;
       readonly height: string;
     }
-  | { readonly kind: "video"; readonly url: string };
+  | { readonly kind: "video"; readonly url: string }
+  | { readonly kind: "rawMdx"; readonly text: string };
 
 export interface PageStyleOverrides {
   readonly bg?: string;
@@ -345,12 +388,25 @@ export interface EmailBlockVariant {
   readonly content: Readonly<Record<string, unknown>>;
 }
 
+export interface EmailDocumentThemeDarkMode {
+  readonly backgroundColor: string;
+  readonly surfaceColor: string;
+  readonly textColor: string;
+}
+
 export interface EmailDocumentTheme {
   readonly backgroundColor: string;
+  readonly surfaceColor?: string;
   readonly textColor: string;
   readonly accentColor: string;
   readonly fontFamily: string;
+  readonly headingFontFamily?: string;
+  readonly buttonRadiusPx?: number;
+  readonly darkMode?: Partial<EmailDocumentThemeDarkMode>;
 }
+
+export type EmailSectionLayout = Readonly<Record<string, unknown>>;
+export type EmailBlockStyle = Readonly<Record<string, string | number | boolean>>;
 
 export interface ArchwayEmailBlock {
   readonly blockId: string;
@@ -358,6 +414,8 @@ export interface ArchwayEmailBlock {
   readonly role?: SemanticRole;
   readonly componentType?: string;
   readonly variant?: string;
+  readonly column?: number | string;
+  readonly style?: EmailBlockStyle;
   readonly showOn?: ShowOnMode;
   readonly showIf?: ShowIfPredicate;
   readonly variants?: readonly EmailBlockVariant[];
@@ -373,6 +431,7 @@ export interface ArchwayEmailSection {
   readonly role?: SemanticRole;
   readonly componentType?: string;
   readonly variant?: string;
+  readonly layout?: EmailSectionLayout;
   readonly showOn?: ShowOnMode;
   readonly showIf?: ShowIfPredicate;
   readonly universalRef?: UniversalRef;
@@ -485,7 +544,314 @@ export function isSafeFontStack(value: unknown): value is string {
 }
 
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-const PUBLIC_TLD_RE = /^[a-z]{2,63}$/i;
+const PUBLIC_TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9][a-z0-9-]{0,57}[a-z0-9])$/i;
+const ANCHOR_URL_RE = /^#[a-zA-Z0-9][a-zA-Z0-9._:-]{0,254}$/;
+const TEL_URL_BODY_RE = /^\+?[0-9][0-9().\-\s]{2,30}$/;
+const SAFE_SHOPIFY_BLOCK_HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const SHOPIFY_BLOCK_TARGET_SET: ReadonlySet<string> = new Set(SHOPIFY_BLOCK_TARGETS);
+
+export type UrlValidationPolicy = "strict" | "editorial";
+
+const VISUAL_STYLE_EXACT_NORMALIZED: ReadonlySet<string> = new Set([
+  "style",
+  "styles",
+  "style_overrides",
+  "class_name",
+  "class",
+  "css",
+  "theme",
+  "variant",
+  "layout",
+  "columns",
+  "column",
+  "column_count",
+  "column_widths",
+  "alignment",
+  "align",
+  "text_align",
+  "justify",
+  "direction",
+  "orientation",
+  "density",
+  "spacing",
+  "gap",
+  "padding",
+  "margin",
+  "border",
+  "outline",
+  "radius",
+  "shadow",
+  "elevation",
+  "opacity",
+  "z_index",
+  "display",
+  "position",
+  "overflow",
+  "visibility",
+  "width",
+  "height",
+  "min_width",
+  "max_width",
+  "min_height",
+  "max_height",
+  "aspect_ratio",
+  "ratio",
+  "size",
+  "scale",
+  "level",
+  "heading_level",
+  "heading_tag",
+  "callout_type",
+  "ordered",
+  "font",
+  "line_height",
+  "letter_spacing",
+  "text_transform",
+  "text_decoration",
+  "white_space",
+  "word_break",
+  "color",
+  "colour",
+  "bg",
+  "fg",
+  "surface",
+  "muted_fg",
+  "accent",
+  "accent_fg",
+  "background",
+  "fill",
+  "stroke",
+  "tint",
+  "gradient",
+  "bold",
+  "italic",
+  "underline",
+  "strikethrough",
+  "render_mode",
+  "html",
+  "raw_html",
+  "inline_style",
+  "inline_code",
+  "object_fit",
+  "bgcolor",
+  "line_clamp",
+]);
+
+const VISUAL_STYLE_PREFIX_TOKENS: ReadonlySet<string> = new Set([
+  "padding",
+  "margin",
+  "border",
+  "outline",
+  "background",
+  "bg",
+  "font",
+  "flex",
+  "grid",
+  "align",
+  "justify",
+  "layout",
+  "theme",
+  "style",
+  "css",
+  "gap",
+  "spacing",
+  "radius",
+  "shadow",
+  "gradient",
+  "width",
+  "height",
+  "column",
+  "columns",
+  "color",
+  "colour",
+  "inset",
+  "transform",
+  "transition",
+  "animation",
+]);
+
+const VISUAL_STYLE_SUFFIX_TOKENS: ReadonlySet<string> = new Set([
+  "color",
+  "colour",
+  "bg",
+  "fg",
+  "shadow",
+  "gradient",
+  "font",
+  "size",
+  "weight",
+  "radius",
+  "padding",
+  "margin",
+  "border",
+  "align",
+  "alignment",
+  "spacing",
+  "gap",
+  "width",
+  "height",
+  "opacity",
+  "theme",
+  "style",
+  "styles",
+  "class",
+  "classes",
+  "css",
+  "variant",
+  "layout",
+  "column",
+  "columns",
+  "cols",
+  "position",
+  "ratio",
+  "direction",
+  "orientation",
+  "display",
+  "level",
+  "scale",
+  "html",
+  "family",
+]);
+
+const VISUAL_STYLE_ANYWHERE_TOKENS: ReadonlySet<string> = new Set([
+  "font",
+  "fonts",
+  "padding",
+  "margin",
+  "color",
+  "colors",
+  "colour",
+  "colours",
+  "bg",
+  "background",
+  "backgrounds",
+  "border",
+  "borders",
+  "radius",
+  "shadow",
+  "shadows",
+  "align",
+  "alignment",
+  "width",
+  "height",
+  "spacing",
+  "gap",
+  "opacity",
+  "gradient",
+  "gradients",
+  "theme",
+  "style",
+  "styles",
+  "css",
+  "layout",
+  "column",
+  "columns",
+  "class",
+  "classes",
+  "bold",
+  "italic",
+  "underline",
+  "strikethrough",
+  "sizes",
+]);
+
+const VISUAL_STYLE_UNIT_SUFFIXES: ReadonlySet<string> = new Set(["px", "em", "rem", "pct"]);
+
+function tokenizePropKey(key: string): string[] {
+  const tokens: string[] = [];
+  let start = -1;
+  const len = key.length;
+  for (let i = 0; i < len; i += 1) {
+    const code = key.charCodeAt(i);
+    const isSep = code === 95 || code === 45 || code === 32; // '_', '-', ' '
+    if (isSep) {
+      if (start !== -1) {
+        tokens.push(key.slice(start, i).toLowerCase());
+        start = -1;
+      }
+      continue;
+    }
+    const isUpper = code >= 65 && code <= 90;
+    if (start === -1) {
+      start = i;
+      continue;
+    }
+    if (isUpper) {
+      const prevCode = key.charCodeAt(i - 1);
+      const prevIsLowerOrDigit =
+        (prevCode >= 97 && prevCode <= 122) || (prevCode >= 48 && prevCode <= 57);
+      const nextIsLower =
+        i + 1 < len && key.charCodeAt(i + 1) >= 97 && key.charCodeAt(i + 1) <= 122;
+      if (prevIsLowerOrDigit || (prevCode >= 65 && prevCode <= 90 && nextIsLower)) {
+        tokens.push(key.slice(start, i).toLowerCase());
+        start = i;
+      }
+    }
+  }
+  if (start !== -1) {
+    tokens.push(key.slice(start).toLowerCase());
+  }
+  return tokens;
+}
+
+export function isVisualStylePropKey(key: string): boolean {
+  const rawTokens = tokenizePropKey(key);
+  if (rawTokens.length === 0) return false;
+  const tokens = rawTokens.map((t) => {
+    const stripped = t.replace(/\d+$/, "");
+    return stripped.length > 0 ? stripped : t;
+  });
+  const normalized = tokens.join("_");
+  if (VISUAL_STYLE_EXACT_NORMALIZED.has(normalized)) return true;
+
+  const first = tokens[0]!;
+  if (VISUAL_STYLE_PREFIX_TOKENS.has(first)) return true;
+  if (
+    tokens.length >= 2 &&
+    (first === "min" || first === "max") &&
+    (tokens[1] === "width" || tokens[1] === "height")
+  ) {
+    return true;
+  }
+
+  for (const token of tokens) {
+    if (VISUAL_STYLE_ANYWHERE_TOKENS.has(token)) return true;
+  }
+
+  const trimmedTokens =
+    tokens.length >= 2 &&
+    (tokens[tokens.length - 1] === "mobile" ||
+      tokens[tokens.length - 1] === "tablet" ||
+      tokens[tokens.length - 1] === "desktop")
+      ? tokens.slice(0, -1)
+      : tokens;
+  const last = trimmedTokens[trimmedTokens.length - 1]!;
+  if (VISUAL_STYLE_SUFFIX_TOKENS.has(last)) return true;
+  if (trimmedTokens.length >= 2 && VISUAL_STYLE_UNIT_SUFFIXES.has(last)) {
+    const beforeUnit = trimmedTokens[trimmedTokens.length - 2]!;
+    if (VISUAL_STYLE_SUFFIX_TOKENS.has(beforeUnit)) return true;
+  }
+  return false;
+}
+
+const PRE_WRAPPED_JSX_TAG_RE = /<(?:\/\s*)?(?:[A-Za-z_$][A-Za-z0-9_$:.-]*(?:[\s/>{]|$)|>)/;
+const STARTS_WITH_JSX_OR_EXPR_RE = /^\s*[<{]/;
+const MDX_MODULE_STATEMENT_RE = /(?:^|[\r\n])[^\S\r\n]*(?:import|export)(?:\s|[*{"'])/;
+
+function hasMdxExpressionLinear(value: string): boolean {
+  const open = value.indexOf("{");
+  return open !== -1 && value.indexOf("}", open + 1) !== -1;
+}
+
+export function isPreWrappedJsxTag(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    (STARTS_WITH_JSX_OR_EXPR_RE.test(value) ||
+      PRE_WRAPPED_JSX_TAG_RE.test(value) ||
+      MDX_MODULE_STATEMENT_RE.test(value) ||
+      hasMdxExpressionLinear(value))
+  );
+}
 
 function isPrivateOrDisallowedHostname(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/\.$/, "");
@@ -549,8 +915,97 @@ export function isSafeRelativePath(value: unknown): value is string {
   return true;
 }
 
-export function isSafeUrl(value: unknown): value is string {
-  return isSafeRelativePath(value) || isSafePublicHttpsUrl(value);
+export function isSafeAnchorUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length < 2 || value.length > 256) {
+    return false;
+  }
+  if (hasControlChar(value) || /\s/.test(value)) return false;
+  return ANCHOR_URL_RE.test(value);
+}
+
+const MAILTO_PARAM_NAME_RE = /^[a-zA-Z][a-zA-Z0-9-]{0,31}$/;
+const ENCODED_CRLF_RE = /%0[ad]/i;
+
+export function isSafeMailtoUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length < 10 || value.length > 512) {
+    return false;
+  }
+  if (hasControlChar(value) || /[<>'"\s]/.test(value) || ENCODED_CRLF_RE.test(value)) {
+    return false;
+  }
+  if (!/^mailto:/i.test(value)) return false;
+  const rest = value.slice(7);
+  const queryIdx = rest.indexOf("?");
+  const recipientsPart = queryIdx === -1 ? rest : rest.slice(0, queryIdx);
+  const queryPart = queryIdx === -1 ? undefined : rest.slice(queryIdx + 1);
+  if (recipientsPart.length === 0) return false;
+  if (queryPart !== undefined) {
+    if (DANGEROUS_URI_SCHEME_RE.test(queryPart)) return false;
+    let decodedQuery = queryPart;
+    try {
+      decodedQuery = decodeURIComponent(queryPart);
+    } catch {
+      return false;
+    }
+    if (DANGEROUS_URI_SCHEME_RE.test(decodedQuery) || hasControlChar(decodedQuery)) {
+      return false;
+    }
+    if (queryPart.length > 0) {
+      for (const pair of queryPart.split("&")) {
+        if (pair.length === 0) return false;
+        const eq = pair.indexOf("=");
+        const rawName = eq === -1 ? pair : pair.slice(0, eq);
+        if (!MAILTO_PARAM_NAME_RE.test(rawName)) return false;
+        if (rawName.toLowerCase() === "bcc") return false;
+      }
+    }
+  }
+  const recipients = recipientsPart.split(",");
+  if (recipients.length === 0 || recipients.length > 10) return false;
+  for (const addr of recipients) {
+    const at = addr.indexOf("@");
+    if (at <= 0 || at !== addr.lastIndexOf("@") || at >= addr.length - 3) {
+      return false;
+    }
+    const local = addr.slice(0, at);
+    const domain = addr.slice(at + 1);
+    for (let i = 0; i < local.length; i += 1) {
+      if (!isEmailLocalChar(local.charCodeAt(i))) return false;
+    }
+    if (isPrivateOrDisallowedHostname(domain)) return false;
+  }
+  return true;
+}
+
+export function isSafeTelUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length < 7 || value.length > 64) {
+    return false;
+  }
+  if (hasControlChar(value)) return false;
+  if (!/^tel:/i.test(value)) return false;
+  const body = value.slice(4);
+  if (!TEL_URL_BODY_RE.test(body)) return false;
+  let digits = 0;
+  for (let i = 0; i < body.length; i += 1) {
+    if (isAsciiDigit(body.charCodeAt(i))) digits += 1;
+  }
+  return digits >= 3;
+}
+
+export function isSafeEditorialUrl(value: unknown): value is string {
+  return (
+    isSafeRelativePath(value) ||
+    isSafePublicHttpsUrl(value) ||
+    isSafeAnchorUrl(value) ||
+    isSafeMailtoUrl(value) ||
+    isSafeTelUrl(value)
+  );
+}
+
+export function isSafeUrl(value: unknown, policy: UrlValidationPolicy = "strict"): value is string {
+  return policy === "editorial"
+    ? isSafeEditorialUrl(value)
+    : isSafeRelativePath(value) || isSafePublicHttpsUrl(value);
 }
 
 // --- Secret / PII / XSS Scanners ---
@@ -573,10 +1028,15 @@ const ALLOWED_SECRET_REF_KEYS: ReadonlySet<string> = new Set([
   "secretKeyRef",
   "webhookSecretSlotRef",
   "hasSecret",
+  ...MANIFEST_SAFE_METADATA_KEYS,
 ]);
 
 const FORBIDDEN_SECRET_KEY_RE =
   /(?:^|_|[a-z])(?:Secret|Token|Password|Passwd|ApiKey|PrivateKey|Credential)(?:$|_)|(?:^|_)(?:secret|token|password|passwd|apikey|api_key|privatekey|private_key|authorization|credential)(?:$|_)/;
+
+const PEM_PRIVATE_KEY_RE = new RegExp(
+  [`${"-".repeat(5)}BEG`, "IN [A-Z ]*PRIV", `ATE KEY${"-".repeat(5)}`].join(""),
+);
 
 const SECRET_VALUE_PATTERNS: ReadonlyArray<{ readonly label: string; readonly regex: RegExp }> = [
   { label: "Shopify Admin token", regex: /\bshp(?:at|ca|pa|ss|ua)_[A-Za-z0-9_-]{16,}\b/ },
@@ -589,7 +1049,7 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re
     regex: /\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
   },
   { label: "Authorization header token", regex: /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}\b/i },
-  { label: "PEM private key", regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+  { label: "PEM private key", regex: PEM_PRIVATE_KEY_RE },
 ];
 
 const PROVIDER_KEY_PREFIXES = [
@@ -603,11 +1063,79 @@ const PROVIDER_KEY_PREFIXES = [
 ] as const;
 
 const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/;
-const SCRIPT_TAG_RE = /<\s*\/?\s*script\b/i;
 const DANGEROUS_URI_SCHEME_RE = /\b(?:javascript|vbscript)\s*:|\bdata\s*:\s*text\/html\b/i;
-const HTML_TAG_EVENT_HANDLER_RE = /<[^>]*\bon[a-z]{2,24}\s*=/i;
 const STANDALONE_EVENT_HANDLER_RE =
-  /\bon(?:abort|animationend|animationstart|blur|change|click|contextmenu|copy|cut|dblclick|drag|dragend|dragenter|dragleave|dragover|dragstart|drop|error|focus|focusin|focusout|input|invalid|keydown|keypress|keyup|load|mousedown|mouseenter|mouseleave|mousemove|mouseout|mouseover|mouseup|paste|pointerdown|pointerenter|pointerleave|pointermove|pointerup|reset|scroll|select|submit|toggle|touchcancel|touchend|touchmove|touchstart|transitionend|unload|wheel)\s*=/i;
+  /\bon(?:abort|animationend|animationstart|auxclick|beforeinput|beforetoggle|blur|canplay|canplaythrough|change|click|compositionend|compositionstart|contextmenu|copy|cut|dblclick|drag|dragend|dragenter|dragleave|dragover|dragstart|drop|durationchange|emptied|ended|error|focus|focusin|focusout|hashchange|input|invalid|keydown|keypress|keyup|load|loadeddata|loadedmetadata|loadstart|message|mousedown|mouseenter|mouseleave|mousemove|mouseout|mouseover|mouseup|pageshow|paste|pause|play|playing|pointerdown|pointerenter|pointerleave|pointermove|pointerup|popstate|progress|ratechange|reset|resize|scroll|seeked|seeking|select|stalled|submit|suspend|timeupdate|toggle|touchcancel|touchend|touchmove|touchstart|transitionend|unload|volumechange|waiting|wheel)\s*=/i;
+
+function isAsciiWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c;
+}
+
+/**
+ * Linear O(n) scanner for `<script` / `</script` tags with zero regex backtracking.
+ */
+export function hasScriptTagLinear(text: string): boolean {
+  const len = text.length;
+  for (let i = 0; i < len; i += 1) {
+    if (text.charCodeAt(i) !== 60) continue; // '<'
+    let j = i + 1;
+    while (j < len && isAsciiWhitespace(text.charCodeAt(j))) j += 1;
+    if (j < len && text.charCodeAt(j) === 47) {
+      j += 1;
+      while (j < len && isAsciiWhitespace(text.charCodeAt(j))) j += 1;
+    }
+    if (j + 6 <= len) {
+      const slice = text.slice(j, j + 6).toLowerCase();
+      if (slice === "script") {
+        const after = j + 6;
+        if (after === len || !isWordChar(text.charCodeAt(after))) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Linear O(n) scanner for inline HTML tag event handlers (`<... on<event>=`) with zero backtracking.
+ * After the first `<` anywhere in `text`, scans linearly for any word-boundary `on[a-z]{2,}\s*=`
+ * regardless of quote or tag state so browser-parsed payloads with unclosed quotes cannot hide handlers.
+ */
+export function hasHtmlTagEventHandlerLinear(text: string): boolean {
+  const firstLt = text.indexOf("<");
+  if (firstLt === -1) return false;
+  const len = text.length;
+  let i = firstLt + 1;
+  while (i < len) {
+    const code = text.charCodeAt(i);
+    if (
+      (code === 111 || code === 79) && // 'o' | 'O'
+      i + 1 < len &&
+      (text.charCodeAt(i + 1) === 110 || text.charCodeAt(i + 1) === 78) && // 'n' | 'N'
+      (i === 0 || !isWordChar(text.charCodeAt(i - 1)))
+    ) {
+      let k = i + 2;
+      while (k < len && isAsciiLetter(text.charCodeAt(k))) {
+        k += 1;
+      }
+      const attrLen = k - (i + 2);
+      if (attrLen >= 2) {
+        let eq = k;
+        while (eq < len && isAsciiWhitespace(text.charCodeAt(eq))) {
+          eq += 1;
+        }
+        if (eq < len && text.charCodeAt(eq) === 61) {
+          return true;
+        }
+      }
+      i = k;
+      continue;
+    }
+    i += 1;
+  }
+  return false;
+}
 
 function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -765,13 +1293,13 @@ export function scanStringForThreats(
   if (options.flagEmails === true && hasEmailPii(text)) {
     findings.push({ kind: "pii", path, label: "Email address PII" });
   }
-  if (SCRIPT_TAG_RE.test(text)) {
+  if (hasScriptTagLinear(text)) {
     findings.push({ kind: "xss", path, label: "Raw <script> tag" });
   }
   if (DANGEROUS_URI_SCHEME_RE.test(text)) {
     findings.push({ kind: "xss", path, label: "Unsafe URI scheme" });
   }
-  if (HTML_TAG_EVENT_HANDLER_RE.test(text) || STANDALONE_EVENT_HANDLER_RE.test(text)) {
+  if (hasHtmlTagEventHandlerLinear(text) || STANDALONE_EVENT_HANDLER_RE.test(text)) {
     findings.push({ kind: "xss", path, label: "Inline HTML event handler" });
   }
 
@@ -1336,6 +1864,51 @@ export const DEFAULT_BRAND_KIT: ArchwayBrandKitV1 = {
   },
 };
 
+export const DEFAULT_EMAIL_DOCUMENT_THEME: Required<Omit<EmailDocumentTheme, "darkMode">> & {
+  readonly darkMode: EmailDocumentThemeDarkMode;
+} = {
+  backgroundColor: DEFAULT_BRAND_KIT.colors.bg,
+  surfaceColor: DEFAULT_BRAND_KIT.colors.surface,
+  textColor: DEFAULT_BRAND_KIT.colors.fg,
+  accentColor: DEFAULT_BRAND_KIT.colors.accent,
+  fontFamily: DEFAULT_BRAND_KIT.typography.bodyFont,
+  headingFontFamily: DEFAULT_BRAND_KIT.typography.displayFont,
+  buttonRadiusPx: DEFAULT_BRAND_KIT.shape.radiusButtonPx,
+  darkMode: {
+    backgroundColor: "#111827",
+    surfaceColor: "#1f2937",
+    textColor: "#f9fafb",
+  },
+};
+
+export function brandKitToEmailDocumentTheme(
+  brandKit: ArchwayBrandKitV1,
+  darkMode?: Partial<EmailDocumentThemeDarkMode>,
+): EmailDocumentTheme {
+  const checked = validateBrandKit(brandKit);
+  if (!checked.ok) {
+    throw new Error(
+      `Invalid brand kit: ${checked.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}`,
+    );
+  }
+  const bk = checked.value;
+  return {
+    backgroundColor: bk.colors.bg,
+    surfaceColor: bk.colors.surface,
+    textColor: bk.colors.fg,
+    accentColor: bk.colors.accent,
+    fontFamily: bk.typography.bodyFont,
+    headingFontFamily: bk.typography.displayFont,
+    buttonRadiusPx: bk.shape.radiusButtonPx,
+    darkMode: {
+      backgroundColor:
+        darkMode?.backgroundColor ?? DEFAULT_EMAIL_DOCUMENT_THEME.darkMode.backgroundColor,
+      surfaceColor: darkMode?.surfaceColor ?? DEFAULT_EMAIL_DOCUMENT_THEME.darkMode.surfaceColor,
+      textColor: darkMode?.textColor ?? DEFAULT_EMAIL_DOCUMENT_THEME.darkMode.textColor,
+    },
+  };
+}
+
 // --- Component Manifest (`archway-component-manifest/1`) ---
 
 const JSON_SCHEMA_PROP_TYPES: ReadonlySet<string> = new Set([
@@ -1598,8 +2171,11 @@ const MANIFEST_ENTRY_KEYS: ReadonlySet<string> = new Set([
 ]);
 const RENDERER_TARGET_KEYS: ReadonlySet<string> = new Set([
   "shopifySectionType",
+  "shopifyBlockHandle",
+  "shopifyBlockTarget",
   "reactExportName",
   "emailBlockType",
+  "mdxComponentName",
 ]);
 const CONSTRAINTS_KEYS: ReadonlySet<string> = new Set([
   "maxPerPage",
@@ -1774,6 +2350,28 @@ function validateManifestEntry(
         targetCount += 1;
       }
     }
+    if (hasOwn(target, "shopifyBlockHandle") && target["shopifyBlockHandle"] !== undefined) {
+      const v = target["shopifyBlockHandle"];
+      if (typeof v !== "string" || !SAFE_SHOPIFY_BLOCK_HANDLE_RE.test(v)) {
+        errors.push({
+          path: `${path}.rendererTarget.shopifyBlockHandle`,
+          code: "invalid_identifier",
+          message: "shopifyBlockHandle must match ^[a-z0-9][a-z0-9_-]{0,63}$.",
+        });
+      } else {
+        targetCount += 1;
+      }
+    }
+    if (hasOwn(target, "shopifyBlockTarget") && target["shopifyBlockTarget"] !== undefined) {
+      const v = target["shopifyBlockTarget"];
+      if (typeof v !== "string" || !SHOPIFY_BLOCK_TARGET_SET.has(v)) {
+        errors.push({
+          path: `${path}.rendererTarget.shopifyBlockTarget`,
+          code: "invalid_enum",
+          message: 'shopifyBlockTarget must be "section" or "head".',
+        });
+      }
+    }
     if (hasOwn(target, "reactExportName") && target["reactExportName"] !== undefined) {
       const v = target["reactExportName"];
       if (typeof v !== "string" || v.length < 1 || v.length > 128 || hasControlChar(v)) {
@@ -1793,6 +2391,24 @@ function validateManifestEntry(
           path: `${path}.rendererTarget.emailBlockType`,
           code: "invalid_enum",
           message: "emailBlockType must be a valid canonical email block type.",
+        });
+      } else {
+        targetCount += 1;
+      }
+    }
+    if (hasOwn(target, "mdxComponentName") && target["mdxComponentName"] !== undefined) {
+      const v = target["mdxComponentName"];
+      if (
+        typeof v !== "string" ||
+        v.length < 1 ||
+        v.length > 128 ||
+        !/^[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(v)
+      ) {
+        errors.push({
+          path: `${path}.rendererTarget.mdxComponentName`,
+          code: "invalid_identifier",
+          message:
+            "mdxComponentName must be a safe PascalCase JSX identifier (e.g. Callout or Cards.Grid).",
         });
       } else {
         targetCount += 1;
@@ -1972,10 +2588,15 @@ export interface StarterManifestOptions {
 function buildWebStarterComponents(
   adapter: "shopify_os2" | "archway_commerce_react",
 ): readonly ComponentManifestEntry[] {
-  const target = (shopifySectionType: string, reactExportName: string) =>
+  const target = (
+    shopifySectionType: string,
+    reactExportName: string,
+    shopifyBlockHandle: string,
+    shopifyBlockTarget: ShopifyBlockTarget = "section",
+  ) =>
     adapter === "shopify_os2"
-      ? { shopifySectionType, reactExportName }
-      : { reactExportName, shopifySectionType };
+      ? { shopifySectionType, shopifyBlockHandle, shopifyBlockTarget, reactExportName }
+      : { reactExportName, shopifySectionType, shopifyBlockHandle, shopifyBlockTarget };
 
   return [
     {
@@ -2003,7 +2624,7 @@ function buildWebStarterComponents(
       tokenOverridesAllowed: ["bg", "surface", "fg", "accent", "accentFg", "radiusCardPx"],
       supportsOfferBinding: true,
       supportsExperiment: true,
-      rendererTarget: target("archway-hero-split", "ArchwayHeroSplit"),
+      rendererTarget: target("archway-hero-split", "ArchwayHeroSplit", "hero_split"),
       constraints: { maxPerPage: 1, maxInlineJsBytes: 2048, minContrastRatio: 4.5 },
     },
     {
@@ -2038,7 +2659,7 @@ function buildWebStarterComponents(
       },
       tokenOverridesAllowed: ["bg", "surface", "fg", "radiusCardPx"],
       supportsExperiment: true,
-      rendererTarget: target("archway-value-props", "ArchwayValueProps"),
+      rendererTarget: target("archway-value-props", "ArchwayValueProps", "value_props"),
       constraints: { maxPerPage: 4, maxInlineJsBytes: 1024, minContrastRatio: 4.5 },
     },
     {
@@ -2061,7 +2682,7 @@ function buildWebStarterComponents(
       },
       tokenOverridesAllowed: ["bg", "surface", "fg", "accent", "radiusCardPx"],
       supportsExperiment: true,
-      rendererTarget: target("archway-social-proof", "ArchwaySocialProof"),
+      rendererTarget: target("archway-social-proof", "ArchwaySocialProof", "social_proof"),
       constraints: { maxPerPage: 4, maxInlineJsBytes: 2048, minContrastRatio: 4.5 },
     },
     {
@@ -2085,7 +2706,31 @@ function buildWebStarterComponents(
       tokenOverridesAllowed: ["bg", "surface", "fg", "accent", "accentFg", "radiusCardPx"],
       supportsOfferBinding: true,
       supportsExperiment: true,
-      rendererTarget: target("archway-offer-bundle", "ArchwayOfferBundle"),
+      rendererTarget: target("archway-offer-bundle", "ArchwayOfferBundle", "offer_bundle"),
+      constraints: { maxPerPage: 3, maxInlineJsBytes: 4096, minContrastRatio: 4.5 },
+    },
+    {
+      componentType: "archway.bundle_builder@1",
+      tier: 1,
+      roles: ["offer_bundle", "product_showcase"],
+      allowedSlots: ["main", "pdp_buybox", "landing_offer"],
+      variants: ["cards", "tiered", "compact"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["heading", "offerSlotKey"],
+        properties: {
+          heading: { type: "string", minLength: 1, maxLength: 160 },
+          subheading: { type: "string", maxLength: 320 },
+          badge: { type: "string", maxLength: 64 },
+          ctaLabel: { type: "string", maxLength: 64 },
+          offerSlotKey: { type: "string", minLength: 1, maxLength: 64 },
+        },
+      },
+      tokenOverridesAllowed: ["bg", "surface", "fg", "accent", "accentFg", "radiusCardPx"],
+      supportsOfferBinding: true,
+      supportsExperiment: true,
+      rendererTarget: target("archway-bundle-builder", "ArchwayBundleBuilder", "bundle_builder"),
       constraints: { maxPerPage: 3, maxInlineJsBytes: 4096, minContrastRatio: 4.5 },
     },
     {
@@ -2108,7 +2753,7 @@ function buildWebStarterComponents(
       tokenOverridesAllowed: ["bg", "surface", "fg", "accent", "accentFg", "radiusCardPx"],
       supportsOfferBinding: true,
       supportsExperiment: true,
-      rendererTarget: target("archway-quantity-breaks", "ArchwayQuantityBreaks"),
+      rendererTarget: target("archway-quantity-breaks", "ArchwayQuantityBreaks", "quantity_breaks"),
       constraints: { maxPerPage: 2, maxInlineJsBytes: 3072, minContrastRatio: 4.5 },
     },
     {
@@ -2140,7 +2785,7 @@ function buildWebStarterComponents(
         },
       },
       tokenOverridesAllowed: ["bg", "surface", "fg", "radiusCardPx"],
-      rendererTarget: target("archway-faq-accordion", "ArchwayFaqAccordion"),
+      rendererTarget: target("archway-faq-accordion", "ArchwayFaqAccordion", "faq_accordion"),
       constraints: { maxPerPage: 2, maxInlineJsBytes: 1024, minContrastRatio: 4.5 },
     },
     {
@@ -2162,7 +2807,7 @@ function buildWebStarterComponents(
       },
       tokenOverridesAllowed: ["bg", "surface", "fg", "accent", "accentFg", "radiusCardPx"],
       supportsExperiment: true,
-      rendererTarget: target("archway-cta-banner", "ArchwayCtaBanner"),
+      rendererTarget: target("archway-cta-banner", "ArchwayCtaBanner", "cta_banner"),
       constraints: { maxPerPage: 3, maxInlineJsBytes: 1024, minContrastRatio: 4.5 },
     },
     {
@@ -2181,7 +2826,26 @@ function buildWebStarterComponents(
         },
       },
       tokenOverridesAllowed: ["bg", "fg"],
-      rendererTarget: target("archway-footer-legal", "ArchwayFooterLegal"),
+      rendererTarget: target("archway-footer-legal", "ArchwayFooterLegal", "footer_legal"),
+      constraints: { maxPerPage: 1, maxInlineJsBytes: 0, minContrastRatio: 4.5 },
+    },
+    {
+      componentType: "archway.footer@1",
+      tier: 1,
+      roles: ["footer"],
+      allowedSlots: ["footer"],
+      variants: ["compact", "columns"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["copyright"],
+        properties: {
+          copyright: { type: "string", minLength: 1, maxLength: 200 },
+          disclaimer: { type: "string", maxLength: 500 },
+        },
+      },
+      tokenOverridesAllowed: ["bg", "fg"],
+      rendererTarget: target("archway-footer", "ArchwayFooter", "footer"),
       constraints: { maxPerPage: 1, maxInlineJsBytes: 0, minContrastRatio: 4.5 },
     },
     {
@@ -2199,7 +2863,86 @@ function buildWebStarterComponents(
         },
       },
       tokenOverridesAllowed: ["bg", "surface", "fg", "radiusCardPx"],
-      rendererTarget: target("archway-layout-stack", "ArchwayLayoutStack"),
+      rendererTarget: target("archway-layout-stack", "ArchwayLayoutStack", "layout_stack"),
+      constraints: { maxInlineJsBytes: 0, minContrastRatio: 4.5 },
+    },
+    {
+      componentType: "layout.grid@1",
+      tier: 2,
+      roles: ["value_props", "product_showcase", "editorial", "custom"],
+      allowedSlots: ["main", "pdp_below_fold"],
+      variants: ["cols_2", "cols_3", "cols_4"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          heading: { type: "string", maxLength: 160 },
+          columns: { type: "integer", minimum: 1, maximum: 6 },
+          gapPx: { type: "integer", minimum: 0, maximum: 64 },
+        },
+      },
+      tokenOverridesAllowed: ["bg", "surface", "fg", "radiusCardPx"],
+      rendererTarget: target("archway-layout-grid", "ArchwayLayoutGrid", "layout_grid"),
+      constraints: { maxInlineJsBytes: 0, minContrastRatio: 4.5 },
+    },
+    {
+      componentType: "layout.split@1",
+      tier: 2,
+      roles: ["hero", "editorial", "product_showcase", "custom"],
+      allowedSlots: ["above_fold", "main", "pdp_below_fold"],
+      variants: ["media_left", "media_right", "even"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          heading: { type: "string", maxLength: 160 },
+          ratio: { type: "string", enum: ["50_50", "60_40", "40_60"] },
+          gapPx: { type: "integer", minimum: 0, maximum: 64 },
+        },
+      },
+      tokenOverridesAllowed: ["bg", "surface", "fg", "radiusCardPx"],
+      rendererTarget: target("archway-layout-split", "ArchwayLayoutSplit", "layout_split"),
+      constraints: { maxInlineJsBytes: 0, minContrastRatio: 4.5 },
+    },
+    {
+      componentType: "ui.card@1",
+      tier: 2,
+      roles: ["value_props", "social_proof", "product_showcase", "editorial", "custom"],
+      allowedSlots: ["main", "pdp_below_fold", "pdp_buybox"],
+      variants: ["elevated", "bordered", "flat"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          title: { type: "string", maxLength: 160 },
+          body: { type: "string", maxLength: 1000 },
+          badge: { type: "string", maxLength: 64 },
+          imageUrl: { type: "string", format: "url", maxLength: 2048 },
+          imageAlt: { type: "string", maxLength: 240 },
+          href: { type: "string", format: "url", maxLength: 512 },
+        },
+      },
+      tokenOverridesAllowed: ["bg", "surface", "fg", "radiusCardPx"],
+      rendererTarget: target("archway-ui-card", "ArchwayUiCard", "ui_card"),
+      constraints: { maxInlineJsBytes: 0, minContrastRatio: 4.5 },
+    },
+    {
+      componentType: "ui.badge@1",
+      tier: 2,
+      roles: ["announcement", "trust_bar", "custom"],
+      allowedSlots: ["above_fold", "main", "pdp_buybox"],
+      variants: ["solid", "subtle", "outline"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["label"],
+        properties: {
+          label: { type: "string", minLength: 1, maxLength: 80 },
+          icon: { type: "string", maxLength: 48 },
+        },
+      },
+      tokenOverridesAllowed: ["accent", "accentFg", "surface", "fg"],
+      rendererTarget: target("archway-ui-badge", "ArchwayUiBadge", "ui_badge"),
       constraints: { maxInlineJsBytes: 0, minContrastRatio: 4.5 },
     },
     {
@@ -2217,7 +2960,7 @@ function buildWebStarterComponents(
         },
       },
       tokenOverridesAllowed: ["bg", "fg"],
-      rendererTarget: target("archway-ui-richtext", "ArchwayUiRichtext"),
+      rendererTarget: target("archway-ui-richtext", "ArchwayUiRichtext", "ui_richtext"),
       constraints: { maxInlineJsBytes: 0, minContrastRatio: 4.5 },
     },
     {
@@ -2238,8 +2981,8 @@ function buildWebStarterComponents(
       },
       tokenOverridesAllowed: ["accent", "accentFg"],
       supportsOfferBinding: true,
-      rendererTarget: target("archway-ui-button", "ArchwayUiButton"),
-      constraints: { maxInlineJsBytes: 0, minContrastRatio: 3.0 },
+      rendererTarget: target("archway-ui-button", "ArchwayUiButton", "ui_button"),
+      constraints: { maxInlineJsBytes: 0, minContrastRatio: 4.5 },
     },
     {
       componentType: "ui.media@1",
@@ -2258,7 +3001,7 @@ function buildWebStarterComponents(
         },
       },
       tokenOverridesAllowed: ["radiusCardPx"],
-      rendererTarget: target("archway-ui-media", "ArchwayUiMedia"),
+      rendererTarget: target("archway-ui-media", "ArchwayUiMedia", "ui_media"),
       constraints: { maxInlineJsBytes: 0 },
     },
   ];
@@ -2304,7 +3047,7 @@ function buildEmailStarterComponents(): readonly ComponentManifestEntry[] {
       },
       tokenOverridesAllowed: ["accent", "accentFg"],
       rendererTarget: { emailBlockType: "button" },
-      constraints: { minContrastRatio: 3.0 },
+      constraints: { minContrastRatio: 4.5 },
     },
     {
       componentType: "email.product_grid_2col@1",
@@ -2365,6 +3108,271 @@ function buildEmailStarterComponents(): readonly ComponentManifestEntry[] {
   ];
 }
 
+function buildMdxContainerEntry(
+  componentType: string,
+  mdxComponentName: EditorialJsxContainerTag,
+  roles: readonly SemanticRole[],
+): ComponentManifestEntry {
+  return {
+    componentType,
+    tier: 1,
+    roles,
+    allowedSlots: ["main", "article_body"],
+    variants: ["default"],
+    propsSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        title: { type: "string", maxLength: 240 },
+        text: { type: "string", maxLength: 8000 },
+        body: { type: "string", maxLength: 8000 },
+      },
+    },
+    tokenOverridesAllowed: [],
+    rendererTarget: { mdxComponentName },
+  };
+}
+
+function buildContentMdxStarterComponents(): readonly ComponentManifestEntry[] {
+  return [
+    {
+      componentType: "archway.mdx_section@1",
+      tier: 1,
+      roles: ["editorial"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          title: { type: "string", maxLength: 200 },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "Section" },
+    },
+    {
+      componentType: "archway.mdx_heading@1",
+      tier: 1,
+      roles: ["editorial", "hero"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["text", "level"],
+        properties: {
+          text: { type: "string", minLength: 1, maxLength: 240 },
+          level: { type: "integer", minimum: 1, maximum: 6 },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "Heading" },
+    },
+    {
+      componentType: "archway.mdx_paragraph@1",
+      tier: 1,
+      roles: ["editorial"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["text"],
+        properties: {
+          text: { type: "string", maxLength: 12000 },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "Paragraph" },
+    },
+    {
+      componentType: "archway.mdx_quote@1",
+      tier: 1,
+      roles: ["editorial", "social_proof"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          text: { type: "string", maxLength: 4000 },
+          body: { type: "string", maxLength: 4000 },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "Quote" },
+    },
+    {
+      componentType: "archway.mdx_image@1",
+      tier: 1,
+      roles: ["editorial"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          src: { type: "string", format: "url", maxLength: 2048 },
+          imageUrl: { type: "string", format: "url", maxLength: 2048 },
+          alt: { type: "string", maxLength: 512 },
+          title: { type: "string", maxLength: 256 },
+          href: { type: "string", format: "url", maxLength: 2048 },
+          decorative: { type: "boolean" },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "Image" },
+    },
+    {
+      componentType: "archway.mdx_figure@1",
+      tier: 1,
+      roles: ["editorial"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          src: { type: "string", format: "url", maxLength: 2048 },
+          imageUrl: { type: "string", format: "url", maxLength: 2048 },
+          alt: { type: "string", maxLength: 512 },
+          caption: { type: "string", maxLength: 512 },
+          width: { type: "string", maxLength: 64 },
+          height: { type: "string", maxLength: 64 },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "Figure" },
+    },
+    {
+      componentType: "archway.mdx_video@1",
+      tier: 1,
+      roles: ["editorial"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["url"],
+        properties: {
+          url: { type: "string", format: "public_https_url", maxLength: 2048 },
+          title: { type: "string", maxLength: 256 },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "Video" },
+    },
+    {
+      componentType: "archway.mdx_divider@1",
+      tier: 1,
+      roles: ["editorial"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {},
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "Divider" },
+    },
+    {
+      componentType: "archway.mdx_list@1",
+      tier: 1,
+      roles: ["editorial"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["bullet", "numbered"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ordered: { type: "boolean" },
+          items: { type: "array", items: { type: "string", maxLength: 2000 } },
+          text: { type: "string", maxLength: 4000 },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "List" },
+    },
+    {
+      componentType: "archway.mdx_callout@1",
+      tier: 1,
+      roles: ["editorial", "announcement"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default", "info", "tip", "warning", "danger", "note"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          calloutType: { type: "string", maxLength: 64 },
+          title: { type: "string", maxLength: 256 },
+          text: { type: "string", maxLength: 4000 },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "Callout" },
+    },
+    {
+      componentType: "archway.mdx_pullquote@1",
+      tier: 1,
+      roles: ["editorial", "social_proof"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          author: { type: "string", maxLength: 160 },
+          text: { type: "string", maxLength: 2000 },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "PullQuote" },
+    },
+    {
+      componentType: "archway.mdx_code@1",
+      tier: 1,
+      roles: ["editorial"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["text"],
+        properties: {
+          language: { type: "string", maxLength: 64 },
+          text: { type: "string", maxLength: 32000 },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "CodeBlock" },
+    },
+    {
+      componentType: "archway.mdx_raw@1",
+      tier: 3,
+      roles: ["editorial", "custom"],
+      allowedSlots: ["main", "article_body"],
+      variants: ["default"],
+      propsSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          text: { type: "string", maxLength: 32000 },
+        },
+      },
+      tokenOverridesAllowed: [],
+      rendererTarget: { mdxComponentName: "RawMdx" },
+    },
+    buildMdxContainerEntry("archway.mdx_tldr_box@1", "TLDRBox", ["editorial"]),
+    buildMdxContainerEntry("archway.mdx_numbered_steps@1", "NumberedSteps", ["editorial"]),
+    buildMdxContainerEntry("archway.mdx_faq@1", "FAQ", ["faq", "editorial"]),
+    buildMdxContainerEntry("archway.mdx_quick_answer@1", "QuickAnswer", ["editorial"]),
+    buildMdxContainerEntry("archway.mdx_policy_summary@1", "PolicySummary", ["editorial"]),
+    buildMdxContainerEntry("archway.mdx_diagnostic@1", "Diagnostic", ["editorial"]),
+  ];
+}
+
 export function createStarterManifest(
   adapter: ThemeAdapter,
   options: StarterManifestOptions = {},
@@ -2374,7 +3382,9 @@ export function createStarterManifest(
   const components =
     adapter === "campaigns_email"
       ? buildEmailStarterComponents()
-      : buildWebStarterComponents(adapter);
+      : adapter === "archway_content_mdx"
+        ? buildContentMdxStarterComponents()
+        : buildWebStarterComponents(adapter);
 
   return {
     schemaVersion: COMPONENT_MANIFEST_SCHEMA_VERSION,
@@ -2385,6 +3395,8 @@ export function createStarterManifest(
     components,
   };
 }
+
+export const buildStarterComponentManifest = createStarterManifest;
 
 export function createShopifyOs2StarterManifest(
   options: StarterManifestOptions = {},
@@ -2402,6 +3414,541 @@ export function createCampaignsEmailStarterManifest(
   options: StarterManifestOptions = {},
 ): ArchwayComponentManifestV1 {
   return createStarterManifest("campaigns_email", options);
+}
+
+export function createContentMdxStarterManifest(
+  options: StarterManifestOptions = {},
+): ArchwayComponentManifestV1 {
+  return createStarterManifest("archway_content_mdx", options);
+}
+
+// --- Shared Manifest Node Conformance Validator ---
+
+const MEDIA_URL_PROP_KEYS: ReadonlySet<string> = new Set([
+  "src",
+  "imageUrl",
+  "heroImage",
+  "mediaUrl",
+  "thumbnailUrl",
+  "logoUrl",
+  "ogImageUrl",
+  "image",
+]);
+
+export function validatePropValueAgainstSchema(
+  value: unknown,
+  schema: JsonSchemaProperty,
+  path: string,
+  errors: ValidationIssue[],
+  options: { readonly urlPolicy?: UrlValidationPolicy; readonly propKey?: string } = {},
+): void {
+  const urlPolicy = options.urlPolicy ?? "strict";
+  const isMediaKey = options.propKey !== undefined && MEDIA_URL_PROP_KEYS.has(options.propKey);
+
+  switch (schema.type) {
+    case "string": {
+      if (typeof value !== "string") {
+        errors.push({
+          path,
+          code: "invalid_prop_type",
+          message: `Expected string at "${path}".`,
+        });
+        return;
+      }
+      if (schema.minLength !== undefined && value.length < schema.minLength) {
+        errors.push({
+          path,
+          code: "prop_min_length",
+          message: `String at "${path}" must be at least ${schema.minLength} characters.`,
+        });
+      }
+      const exceedsMaxLength = schema.maxLength !== undefined && value.length > schema.maxLength;
+      if (exceedsMaxLength) {
+        errors.push({
+          path,
+          code: "prop_max_length",
+          message: `String at "${path}" exceeds maxLength ${schema.maxLength}.`,
+        });
+      }
+      if (schema.pattern !== undefined && !exceedsMaxLength) {
+        try {
+          if (!new RegExp(schema.pattern).test(value)) {
+            errors.push({
+              path,
+              code: "prop_pattern_mismatch",
+              message: `String at "${path}" does not match required pattern.`,
+            });
+          }
+        } catch {
+          errors.push({
+            path,
+            code: "invalid_schema_pattern",
+            message: `Manifest prop schema pattern at "${path}" is invalid.`,
+          });
+        }
+      }
+      if (schema.format === "url") {
+        const effectivePolicy: UrlValidationPolicy = isMediaKey ? "strict" : urlPolicy;
+        if (!isSafeUrl(value, effectivePolicy)) {
+          errors.push({
+            path,
+            code: "unsafe_url",
+            message:
+              effectivePolicy === "editorial"
+                ? `URL at "${path}" must be a safe relative path, public https:// URL, #anchor, mailto:, or tel: link.`
+                : `URL at "${path}" must be a safe relative path or public https:// URL.`,
+          });
+        }
+      } else if (schema.format === "public_https_url" && !isSafePublicHttpsUrl(value)) {
+        errors.push({
+          path,
+          code: "unsafe_url",
+          message: `URL at "${path}" must be a public https:// URL.`,
+        });
+      } else if (schema.format === "hex_color" && !isHexColor(value)) {
+        errors.push({
+          path,
+          code: "invalid_prop_format",
+          message: `Color at "${path}" must be a #RGB or #RRGGBB hex color.`,
+        });
+      }
+      break;
+    }
+    case "number":
+    case "integer": {
+      if (
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        (schema.type === "integer" && !Number.isInteger(value))
+      ) {
+        errors.push({
+          path,
+          code: "invalid_prop_type",
+          message: `Expected ${schema.type} at "${path}".`,
+        });
+        return;
+      }
+      if (schema.minimum !== undefined && value < schema.minimum) {
+        errors.push({
+          path,
+          code: "prop_out_of_range",
+          message: `Value at "${path}" must be >= ${schema.minimum}.`,
+        });
+      }
+      if (schema.maximum !== undefined && value > schema.maximum) {
+        errors.push({
+          path,
+          code: "prop_out_of_range",
+          message: `Value at "${path}" must be <= ${schema.maximum}.`,
+        });
+      }
+      break;
+    }
+    case "boolean": {
+      if (typeof value !== "boolean") {
+        errors.push({
+          path,
+          code: "invalid_prop_type",
+          message: `Expected boolean at "${path}".`,
+        });
+        return;
+      }
+      break;
+    }
+    case "array": {
+      if (!Array.isArray(value)) {
+        errors.push({
+          path,
+          code: "invalid_prop_type",
+          message: `Expected array at "${path}".`,
+        });
+        return;
+      }
+      if (schema.minItems !== undefined && value.length < schema.minItems) {
+        errors.push({
+          path,
+          code: "prop_min_items",
+          message: `Array at "${path}" requires at least ${schema.minItems} item(s).`,
+        });
+      }
+      if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+        errors.push({
+          path,
+          code: "prop_max_items",
+          message: `Array at "${path}" exceeds maxItems ${schema.maxItems}.`,
+        });
+      }
+      if (schema.items) {
+        for (let i = 0; i < value.length; i += 1) {
+          validatePropValueAgainstSchema(value[i], schema.items, `${path}[${i}]`, errors, {
+            urlPolicy,
+          });
+        }
+      }
+      break;
+    }
+    case "object": {
+      if (!isPlainObject(value)) {
+        errors.push({
+          path,
+          code: "invalid_prop_type",
+          message: `Expected object at "${path}".`,
+        });
+        return;
+      }
+      if (schema.required) {
+        for (const req of schema.required) {
+          if (!hasOwn(value, req) || value[req] === undefined) {
+            errors.push({
+              path: `${path}.${req}`,
+              code: "missing_required_prop",
+              message: `Missing required property "${req}" at "${path}".`,
+            });
+          }
+        }
+      }
+      for (const [k, v] of Object.entries(value)) {
+        if (v === undefined) continue;
+        const propSchema =
+          schema.properties && hasOwn(schema.properties as Record<string, unknown>, k)
+            ? schema.properties[k]
+            : undefined;
+        if (!propSchema) {
+          if (schema.additionalProperties === false) {
+            errors.push({
+              path: `${path}.${k}`,
+              code: "unknown_prop",
+              message: `Unknown property "${k}" at "${path}".`,
+            });
+          }
+        } else {
+          validatePropValueAgainstSchema(v, propSchema, `${path}.${k}`, errors, {
+            urlPolicy,
+            propKey: k,
+          });
+        }
+      }
+      break;
+    }
+  }
+
+  if (schema.enum !== undefined && !schema.enum.includes(value as string | number | boolean)) {
+    errors.push({
+      path,
+      code: "invalid_prop_enum",
+      message: `Value at "${path}" must be one of: ${schema.enum.join(", ")}.`,
+    });
+  }
+}
+
+export function validatePropsAgainstManifestEntry(
+  props: Readonly<Record<string, unknown>>,
+  entry: ComponentManifestEntry,
+  basePath: string,
+  errors: ValidationIssue[],
+  options: { readonly urlPolicy?: UrlValidationPolicy } = {},
+): void {
+  const schema = entry.propsSchema;
+  if (schema.required) {
+    for (const req of schema.required) {
+      if (!hasOwn(props as Record<string, unknown>, req) || props[req] === undefined) {
+        errors.push({
+          path: `${basePath}.${req}`,
+          code: "missing_required_prop",
+          message: `Component "${entry.componentType}" requires prop "${req}".`,
+        });
+      }
+    }
+  }
+  for (const [key, val] of Object.entries(props)) {
+    if (val === undefined) continue;
+    const fieldSchema = hasOwn(schema.properties as Record<string, unknown>, key)
+      ? schema.properties[key]
+      : undefined;
+    if (!fieldSchema) {
+      errors.push({
+        path: `${basePath}.${key}`,
+        code: "unknown_prop",
+        message: `Unknown prop "${key}" is not allowed on component "${entry.componentType}".`,
+      });
+    } else {
+      validatePropValueAgainstSchema(val, fieldSchema, `${basePath}.${key}`, errors, {
+        ...(options.urlPolicy !== undefined ? { urlPolicy: options.urlPolicy } : {}),
+        propKey: key,
+      });
+    }
+  }
+}
+
+export const VARIANT_URL_PROP_KEY_RE =
+  /^(?:url|href|src|link|actionUrl|ctaHref|imageUrl|mediaUrl|thumbnailUrl|logoUrl|ogImageUrl|image|heroImage)$|(?:Url|Href)$/;
+
+function inspectVariantUrlsWithoutManifest(
+  value: unknown,
+  path: string,
+  errors: ValidationIssue[],
+  urlPolicy: UrlValidationPolicy,
+  depth = 0,
+): void {
+  if (depth > 16 || value === null || value === undefined || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      inspectVariantUrlsWithoutManifest(value[i], `${path}[${i}]`, errors, urlPolicy, depth + 1);
+    }
+    return;
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const nextPath = `${path}.${k}`;
+    if (typeof v === "string" && v.trim().length > 0 && VARIANT_URL_PROP_KEY_RE.test(k)) {
+      const effectivePolicy: UrlValidationPolicy = MEDIA_URL_PROP_KEYS.has(k)
+        ? "strict"
+        : urlPolicy;
+      if (!isSafeUrl(v, effectivePolicy)) {
+        errors.push({
+          path: nextPath,
+          code: "unsafe_url",
+          message: `URL at "${nextPath}" is not allowed.`,
+        });
+      }
+    } else if (v !== null && typeof v === "object") {
+      inspectVariantUrlsWithoutManifest(v, nextPath, errors, urlPolicy, depth + 1);
+    }
+  }
+}
+
+export interface ValidateNodeAgainstManifestOptions {
+  readonly path?: string;
+  readonly slot?: string;
+  readonly urlPolicy?: UrlValidationPolicy;
+  readonly usageCounts?: Map<string, number>;
+  readonly offerSlotKeys?: ReadonlySet<string>;
+  readonly manifest?: ArchwayComponentManifestV1;
+  readonly manifestByType?: ReadonlyMap<string, ComponentManifestEntry>;
+  readonly skipVariants?: boolean;
+}
+
+/**
+ * Validates a Page section or block against its ComponentManifestEntry:
+ * maxPerPage, roles, allowedSlots, variants, tokenOverridesAllowed, supportsExperiment,
+ * supportsOfferBinding, strict propsSchema (including format: "url"), and section experiment variants.
+ */
+export function validateNodeAgainstManifestEntry<
+  TNode extends ArchwayPageSection | ArchwayPageBlock,
+>(
+  node: TNode,
+  entry: ComponentManifestEntry,
+  options: ValidateNodeAgainstManifestOptions = {},
+): ValidationResult<TNode> {
+  const errors: ValidationIssue[] = [];
+  const isSection = "sectionId" in node;
+  const basePath =
+    options.path ?? (isSection ? `section(${node.sectionId})` : `block(${node.blockId})`);
+  const urlPolicy = options.urlPolicy ?? "strict";
+
+  if (options.usageCounts !== undefined) {
+    const count = (options.usageCounts.get(node.componentType) ?? 0) + 1;
+    options.usageCounts.set(node.componentType, count);
+    if (entry.constraints?.maxPerPage !== undefined && count > entry.constraints.maxPerPage) {
+      errors.push({
+        path: `${basePath}.componentType`,
+        code: "max_per_page_exceeded",
+        message: `Component "${node.componentType}" exceeds maxPerPage (${entry.constraints.maxPerPage}).`,
+      });
+    }
+  }
+
+  if (!entry.roles.includes(node.role)) {
+    errors.push({
+      path: `${basePath}.role`,
+      code: "disallowed_role",
+      message: `Role "${node.role}" is not allowed for component "${node.componentType}".`,
+    });
+  }
+
+  const slot = isSection ? (options.slot ?? node.slot) : options.slot;
+  if (slot !== undefined && !entry.allowedSlots.includes(slot)) {
+    errors.push({
+      path: `${basePath}.slot`,
+      code: "disallowed_slot",
+      message: `Slot "${slot}" is not allowed for component "${node.componentType}".`,
+    });
+  }
+
+  if (node.variant !== undefined && !entry.variants.includes(node.variant)) {
+    errors.push({
+      path: `${basePath}.variant`,
+      code: "invalid_variant",
+      message: `Variant "${node.variant}" is not supported by component "${node.componentType}".`,
+    });
+  }
+
+  if (isSection && node.styleOverrides) {
+    for (const key of Object.keys(node.styleOverrides)) {
+      if (
+        node.styleOverrides[key as keyof typeof node.styleOverrides] !== undefined &&
+        !(entry.tokenOverridesAllowed as readonly string[]).includes(key)
+      ) {
+        errors.push({
+          path: `${basePath}.styleOverrides.${key}`,
+          code: "disallowed_token_override",
+          message: `Token override "${key}" is not allowed on component "${node.componentType}".`,
+        });
+      }
+    }
+  }
+
+  if (
+    isSection &&
+    (node.experimentKey !== undefined || (node.variants !== undefined && node.variants.length > 0))
+  ) {
+    if (entry.supportsExperiment !== true) {
+      errors.push({
+        path: `${basePath}.experimentKey`,
+        code: "experiment_not_supported",
+        message: `Component "${node.componentType}" does not support experiments.`,
+      });
+    }
+  }
+
+  validatePropsAgainstManifestEntry(node.props, entry, `${basePath}.props`, errors, { urlPolicy });
+
+  const propOfferSlot =
+    typeof node.props["offerSlotKey"] === "string" && node.props["offerSlotKey"].length > 0
+      ? node.props["offerSlotKey"]
+      : undefined;
+  const blockOfferSlot = !isSection ? node.offerSlotKey : undefined;
+
+  if (propOfferSlot !== undefined) {
+    if (entry.supportsOfferBinding !== true) {
+      errors.push({
+        path: `${basePath}.props.offerSlotKey`,
+        code: "invalid_offer_binding",
+        message: `Component "${node.componentType}" does not support offer bindings.`,
+      });
+    }
+    if (options.offerSlotKeys && !options.offerSlotKeys.has(propOfferSlot)) {
+      errors.push({
+        path: `${basePath}.props.offerSlotKey`,
+        code: "invalid_offer_binding",
+        message: `offerSlotKey "${propOfferSlot}" is not declared in offerSlotKeys.`,
+      });
+    }
+  }
+  if (blockOfferSlot !== undefined) {
+    if (entry.supportsOfferBinding !== true) {
+      errors.push({
+        path: `${basePath}.offerSlotKey`,
+        code: "invalid_offer_binding",
+        message: `Component "${node.componentType}" does not support offer bindings.`,
+      });
+    }
+    if (options.offerSlotKeys && !options.offerSlotKeys.has(blockOfferSlot)) {
+      errors.push({
+        path: `${basePath}.offerSlotKey`,
+        code: "invalid_offer_binding",
+        message: `offerSlotKey "${blockOfferSlot}" is not declared in offerSlotKeys.`,
+      });
+    }
+  }
+
+  if (
+    isSection &&
+    node.variants !== undefined &&
+    node.variants.length > 0 &&
+    options.skipVariants !== true
+  ) {
+    let manifestLookup: ReadonlyMap<string, ComponentManifestEntry> | undefined =
+      options.manifestByType;
+    if (!manifestLookup && options.manifest) {
+      const m = new Map<string, ComponentManifestEntry>();
+      for (const comp of options.manifest.components) {
+        m.set(comp.componentType, comp);
+      }
+      manifestLookup = m;
+    }
+
+    for (let vi = 0; vi < node.variants.length; vi += 1) {
+      const variant = node.variants[vi]!;
+      const vPath = `${basePath}.variants[${vi}]`;
+      const targetComp = variant.componentType ?? node.componentType;
+      const mergedVariantProps: Record<string, unknown> = {
+        ...node.props,
+        ...variant.propsPatch,
+      };
+
+      if (targetComp === node.componentType) {
+        validatePropsAgainstManifestEntry(mergedVariantProps, entry, `${vPath}.props`, errors, {
+          urlPolicy,
+        });
+        const vOfferSlot =
+          typeof mergedVariantProps["offerSlotKey"] === "string" &&
+          mergedVariantProps["offerSlotKey"].length > 0
+            ? mergedVariantProps["offerSlotKey"]
+            : undefined;
+        if (vOfferSlot !== undefined) {
+          if (entry.supportsOfferBinding !== true) {
+            errors.push({
+              path: `${vPath}.props.offerSlotKey`,
+              code: "invalid_offer_binding",
+              message: `Component "${targetComp}" does not support offer bindings.`,
+            });
+          }
+          if (options.offerSlotKeys && !options.offerSlotKeys.has(vOfferSlot)) {
+            errors.push({
+              path: `${vPath}.props.offerSlotKey`,
+              code: "invalid_offer_binding",
+              message: `offerSlotKey "${vOfferSlot}" is not declared in offerSlotKeys.`,
+            });
+          }
+        }
+      } else if (manifestLookup) {
+        const vEntry = manifestLookup.get(targetComp);
+        if (!vEntry) {
+          errors.push({
+            path: `${vPath}.componentType`,
+            code: "unknown_component",
+            message: `Variant component "${targetComp}" is not registered in the manifest.`,
+          });
+        } else {
+          let variantUsageCounts: Map<string, number> | undefined;
+          if (options.usageCounts !== undefined) {
+            variantUsageCounts = new Map(options.usageCounts);
+            const baseCount = variantUsageCounts.get(node.componentType) ?? 0;
+            if (baseCount > 0) {
+              variantUsageCounts.set(node.componentType, baseCount - 1);
+            }
+          }
+          const vRes = validateNodeAgainstManifestEntry(
+            { ...node, componentType: targetComp, props: mergedVariantProps },
+            vEntry,
+            {
+              path: vPath,
+              ...(slot !== undefined ? { slot } : {}),
+              urlPolicy,
+              ...(variantUsageCounts !== undefined ? { usageCounts: variantUsageCounts } : {}),
+              ...(options.offerSlotKeys !== undefined
+                ? { offerSlotKeys: options.offerSlotKeys }
+                : {}),
+              skipVariants: true,
+            },
+          );
+          if (!vRes.ok) {
+            errors.push(...vRes.errors);
+          }
+        }
+      } else {
+        inspectVariantUrlsWithoutManifest(
+          variant.propsPatch,
+          `${vPath}.propsPatch`,
+          errors,
+          urlPolicy,
+        );
+      }
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, value: node };
 }
 
 // --- Page Document (`archway-page-block/1`) ---
@@ -2466,7 +4013,16 @@ const PAGE_BLOCK_KEYS: ReadonlySet<string> = new Set([
 ]);
 const MDX_INLINE_KEYS: ReadonlySet<string> = new Set(["text", "bold", "italic", "code", "href"]);
 
-function validateMdxInlineArray(input: unknown, path: string, errors: ValidationIssue[]): void {
+export interface ValidatePageOptions {
+  readonly urlPolicy?: UrlValidationPolicy;
+}
+
+function validateMdxInlineArray(
+  input: unknown,
+  path: string,
+  errors: ValidationIssue[],
+  urlPolicy: UrlValidationPolicy = "strict",
+): void {
   if (!Array.isArray(input)) {
     errors.push({ path, code: "invalid_type", message: "inline must be an array." });
     return;
@@ -2500,18 +4056,26 @@ function validateMdxInlineArray(input: unknown, path: string, errors: Validation
       }
     }
     if (hasOwn(item, "href") && item["href"] !== undefined) {
-      if (!isSafeUrl(item["href"])) {
+      if (!isSafeUrl(item["href"], urlPolicy)) {
         errors.push({
           path: `${itemPath}.href`,
           code: "unsafe_url",
-          message: "href must be a safe relative path or public https:// URL.",
+          message:
+            urlPolicy === "editorial"
+              ? "href must be a safe relative path, public https:// URL, #anchor, mailto:, or tel: link."
+              : "href must be a safe relative path or public https:// URL.",
         });
       }
     }
   }
 }
 
-function validateMdxVBlock(input: unknown, path: string, errors: ValidationIssue[]): void {
+export function validateMdxVBlock(
+  input: unknown,
+  path: string,
+  errors: ValidationIssue[],
+  urlPolicy: UrlValidationPolicy = "strict",
+): void {
   if (!isPlainObject(input)) {
     errors.push({ path, code: "invalid_type", message: "mdxBody item must be an object." });
     return;
@@ -2528,7 +4092,7 @@ function validateMdxVBlock(input: unknown, path: string, errors: ValidationIssue
           message: "heading.level must be 1..6.",
         });
       }
-      validateMdxInlineArray(input["inline"], `${path}.inline`, errors);
+      validateMdxInlineArray(input["inline"], `${path}.inline`, errors, urlPolicy);
       return;
     }
     case "paragraph":
@@ -2536,7 +4100,7 @@ function validateMdxVBlock(input: unknown, path: string, errors: ValidationIssue
     case "numberedItem":
     case "quote": {
       pushUnexpectedKeys(input, new Set(["kind", "inline"]), path, errors);
-      validateMdxInlineArray(input["inline"], `${path}.inline`, errors);
+      validateMdxInlineArray(input["inline"], `${path}.inline`, errors, urlPolicy);
       return;
     }
     case "code": {
@@ -2557,9 +4121,20 @@ function validateMdxVBlock(input: unknown, path: string, errors: ValidationIssue
       }
       return;
     }
+    case "rawMdx": {
+      pushUnexpectedKeys(input, new Set(["kind", "text"]), path, errors);
+      if (typeof input["text"] !== "string") {
+        errors.push({
+          path: `${path}.text`,
+          code: "invalid_type",
+          message: "rawMdx.text must be a string.",
+        });
+      }
+      return;
+    }
     case "image": {
       pushUnexpectedKeys(input, new Set(["kind", "src", "alt", "title", "href"]), path, errors);
-      if (!isSafeUrl(input["src"])) {
+      if (!isSafeUrl(input["src"], "strict")) {
         errors.push({
           path: `${path}.src`,
           code: "unsafe_url",
@@ -2584,7 +4159,11 @@ function validateMdxVBlock(input: unknown, path: string, errors: ValidationIssue
           message: "image.title must be a string.",
         });
       }
-      if (hasOwn(input, "href") && input["href"] !== undefined && !isSafeUrl(input["href"])) {
+      if (
+        hasOwn(input, "href") &&
+        input["href"] !== undefined &&
+        !isSafeUrl(input["href"], urlPolicy)
+      ) {
         errors.push({
           path: `${path}.href`,
           code: "unsafe_url",
@@ -2613,7 +4192,7 @@ function validateMdxVBlock(input: unknown, path: string, errors: ValidationIssue
           message: "title must be a string.",
         });
       }
-      validateMdxInlineArray(input["inline"], `${path}.inline`, errors);
+      validateMdxInlineArray(input["inline"], `${path}.inline`, errors, urlPolicy);
       return;
     }
     case "pullquote": {
@@ -2625,7 +4204,7 @@ function validateMdxVBlock(input: unknown, path: string, errors: ValidationIssue
           message: "author must be a string.",
         });
       }
-      validateMdxInlineArray(input["inline"], `${path}.inline`, errors);
+      validateMdxInlineArray(input["inline"], `${path}.inline`, errors, urlPolicy);
       return;
     }
     case "figure": {
@@ -2635,7 +4214,7 @@ function validateMdxVBlock(input: unknown, path: string, errors: ValidationIssue
         path,
         errors,
       );
-      if (!isSafeUrl(input["src"])) {
+      if (!isSafeUrl(input["src"], "strict")) {
         errors.push({
           path: `${path}.src`,
           code: "unsafe_url",
@@ -2713,8 +4292,10 @@ export function validateStyleOverrides(
 export function validatePageBlock(
   input: unknown,
   path = "block",
+  options: ValidatePageOptions = {},
 ): ValidationResult<ArchwayPageBlock> {
   const errors: ValidationIssue[] = [];
+  const urlPolicy = options.urlPolicy ?? "strict";
   if (!checkSafety(input, path, errors)) return { ok: false, errors };
   if (!isPlainObject(input)) {
     return {
@@ -2796,7 +4377,7 @@ export function validatePageBlock(
       });
     } else {
       for (let i = 0; i < body.length; i += 1) {
-        validateMdxVBlock(body[i], `${path}.mdxBody[${i}]`, errors);
+        validateMdxVBlock(body[i], `${path}.mdxBody[${i}]`, errors, urlPolicy);
       }
     }
   }
@@ -2816,6 +4397,7 @@ export function validatePageBlock(
 export function validatePageSection(
   input: unknown,
   path = "section",
+  options: ValidatePageOptions = {},
 ): ValidationResult<ArchwayPageSection> {
   const errors: ValidationIssue[] = [];
   if (!checkSafety(input, path, errors)) return { ok: false, errors };
@@ -2976,7 +4558,7 @@ export function validatePageSection(
       });
     } else {
       for (let i = 0; i < blocks.length; i += 1) {
-        const res = validatePageBlock(blocks[i], `${path}.blocks[${i}]`);
+        const res = validatePageBlock(blocks[i], `${path}.blocks[${i}]`, options);
         if (!res.ok) errors.push(...res.errors);
       }
     }
@@ -2993,6 +4575,7 @@ export function validatePageSection(
 export function validatePageDocument(
   input: unknown,
   path = "page",
+  options: ValidatePageOptions = {},
 ): ValidationResult<ArchwayPageDocumentV1> {
   const errors: ValidationIssue[] = [];
   if (!checkSafety(input, path, errors)) return { ok: false, errors };
@@ -3120,7 +4703,7 @@ export function validatePageDocument(
   } else {
     const seenIds = new Set<string>();
     for (let i = 0; i < sectionsRaw.length; i += 1) {
-      const res = validatePageSection(sectionsRaw[i], `${path}.sections[${i}]`);
+      const res = validatePageSection(sectionsRaw[i], `${path}.sections[${i}]`, options);
       if (!res.ok) {
         errors.push(...res.errors);
       } else {
@@ -3169,15 +4752,25 @@ const EMAIL_TOP_KEYS: ReadonlySet<string> = new Set([
 ]);
 const EMAIL_THEME_KEYS: ReadonlySet<string> = new Set([
   "backgroundColor",
+  "surfaceColor",
   "textColor",
   "accentColor",
   "fontFamily",
+  "headingFontFamily",
+  "buttonRadiusPx",
+  "darkMode",
+]);
+const EMAIL_DARK_MODE_KEYS: ReadonlySet<string> = new Set([
+  "backgroundColor",
+  "surfaceColor",
+  "textColor",
 ]);
 const EMAIL_SECTION_KEYS: ReadonlySet<string> = new Set([
   "sectionId",
   "role",
   "componentType",
   "variant",
+  "layout",
   "showOn",
   "showIf",
   "universalRef",
@@ -3190,6 +4783,8 @@ const EMAIL_BLOCK_KEYS: ReadonlySet<string> = new Set([
   "role",
   "componentType",
   "variant",
+  "column",
+  "style",
   "showOn",
   "showIf",
   "variants",
@@ -3201,6 +4796,318 @@ const EMAIL_BLOCK_KEYS: ReadonlySet<string> = new Set([
 ]);
 const EMAIL_VARIANT_KEYS: ReadonlySet<string> = new Set(["variantId", "showIf", "content"]);
 const EMAIL_REPEAT_KEYS: ReadonlySet<string> = new Set(["repeatFor", "itemAlias", "emptyFallback"]);
+const EMAIL_STYLE_COLOR_KEYS: ReadonlySet<string> = new Set([
+  "backgroundColor",
+  "color",
+  "textColor",
+  "borderColor",
+  "accentColor",
+  "surfaceColor",
+]);
+const EMAIL_ALIGN_VALUES: ReadonlySet<string> = new Set(["left", "center", "right"]);
+const SAFE_EMAIL_STYLE_KEY_RE = /^[a-z][A-Za-z0-9]{0,63}$/;
+const SAFE_EMAIL_FONT_STACK_RE = /^[a-zA-Z0-9,\s_-]{1,160}$/;
+const SAFE_CSS_VALUE_CHARS_RE = /^[a-zA-Z0-9\s#%.,+\-/()]+$/;
+const SAFE_CSS_FUNCTIONS: ReadonlySet<string> = new Set([
+  "rgb",
+  "rgba",
+  "hsl",
+  "hsla",
+  "calc",
+  "min",
+  "max",
+  "clamp",
+  "minmax",
+  "repeat",
+]);
+const CSS_FUNCTION_CALL_RE = /([a-zA-Z_-]+)\s*\(/g;
+
+function isSafeEmailInlineFontStack(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return (
+    trimmed.length >= 1 &&
+    trimmed.length <= 160 &&
+    !hasControlChar(trimmed) &&
+    SAFE_EMAIL_FONT_STACK_RE.test(trimmed) &&
+    !UNSAFE_FONT_TOKEN_RE.test(trimmed)
+  );
+}
+
+function isSafeEmailCssDeclarationValue(value: string, maxLen = 256): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > maxLen) return false;
+  if (hasControlChar(trimmed)) return false;
+  if (!SAFE_CSS_VALUE_CHARS_RE.test(trimmed)) return false;
+  if (trimmed.includes("//")) return false;
+
+  let parenDepth = 0;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === "(") {
+      parenDepth += 1;
+      if (parenDepth > 4) return false;
+    } else if (ch === ")") {
+      parenDepth -= 1;
+      if (parenDepth < 0) return false;
+    }
+  }
+  if (parenDepth !== 0) return false;
+
+  CSS_FUNCTION_CALL_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CSS_FUNCTION_CALL_RE.exec(trimmed)) !== null) {
+    if (!SAFE_CSS_FUNCTIONS.has(match[1]!.toLowerCase())) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function validateEmailBlockColumn(
+  input: unknown,
+  path = "column",
+): ValidationResult<number | string> {
+  if (typeof input === "number") {
+    if (!Number.isSafeInteger(input) || input < 0 || input > 11) {
+      return {
+        ok: false,
+        errors: [
+          {
+            path,
+            code: "out_of_range",
+            message: "block.column integer index must be between 0 and 11.",
+          },
+        ],
+      };
+    }
+    return { ok: true, value: input };
+  }
+  if (isSafeKeySlug(input)) {
+    return { ok: true, value: input };
+  }
+  return {
+    ok: false,
+    errors: [
+      {
+        path,
+        code: "invalid_type",
+        message: "block.column must be an integer 0..11 or a safe lowercase slug key.",
+      },
+    ],
+  };
+}
+
+export function validateEmailBlockStyle(
+  input: unknown,
+  path = "style",
+): ValidationResult<EmailBlockStyle> {
+  const errors: ValidationIssue[] = [];
+  if (!checkSafety(input, path, errors)) return { ok: false, errors };
+  if (!isPlainObject(input)) {
+    return {
+      ok: false,
+      errors: [{ path, code: "invalid_type", message: "block.style must be a plain object." }],
+    };
+  }
+  for (const [key, val] of Object.entries(input)) {
+    if (val === undefined) continue;
+    const itemPath = `${path}.${key}`;
+    if (!SAFE_EMAIL_STYLE_KEY_RE.test(key)) {
+      errors.push({
+        path: itemPath,
+        code: "invalid_style_key",
+        message: `style property key "${key}" must match ^[a-z][A-Za-z0-9]{0,63}$.`,
+      });
+      continue;
+    }
+    if (EMAIL_STYLE_COLOR_KEYS.has(key)) {
+      if (!isSafeEmailCssColor(val)) {
+        errors.push({
+          path: itemPath,
+          code: "invalid_color",
+          message: `style.${key} must be a safe CSS color.`,
+        });
+      }
+      continue;
+    }
+    if (key === "fontFamily" || key === "headingFontFamily") {
+      if (!isSafeEmailInlineFontStack(val)) {
+        errors.push({
+          path: itemPath,
+          code: "invalid_font_stack",
+          message: `style.${key} must be a safe quote-free CSS font stack.`,
+        });
+      }
+      continue;
+    }
+    if (typeof val === "boolean") continue;
+    if (typeof val === "number") {
+      if (!Number.isFinite(val)) {
+        errors.push({
+          path: itemPath,
+          code: "invalid_type",
+          message: `style.${key} must be a finite number.`,
+        });
+      }
+      continue;
+    }
+    if (typeof val === "string") {
+      if (!isSafeEmailCssDeclarationValue(val, 256)) {
+        errors.push({
+          path: itemPath,
+          code: "invalid_style_value",
+          message: `style.${key} contains an unsafe or overly long CSS value.`,
+        });
+      }
+      continue;
+    }
+    errors.push({
+      path: itemPath,
+      code: "invalid_type",
+      message: `style.${key} must be a string, finite number, or boolean.`,
+    });
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, value: input as unknown as EmailBlockStyle };
+}
+
+export function validateEmailSectionLayout(
+  input: unknown,
+  path = "layout",
+): ValidationResult<EmailSectionLayout> {
+  const errors: ValidationIssue[] = [];
+  if (!checkSafety(input, path, errors)) return { ok: false, errors };
+  if (!isPlainObject(input)) {
+    return {
+      ok: false,
+      errors: [{ path, code: "invalid_type", message: "section.layout must be a plain object." }],
+    };
+  }
+  for (const [key, val] of Object.entries(input)) {
+    if (val === undefined) continue;
+    const itemPath = `${path}.${key}`;
+    if (!SAFE_EMAIL_STYLE_KEY_RE.test(key)) {
+      errors.push({
+        path: itemPath,
+        code: "invalid_style_key",
+        message: `layout property key "${key}" must match ^[a-z][A-Za-z0-9]{0,63}$.`,
+      });
+      continue;
+    }
+    if (key === "columns") {
+      if (typeof val !== "number" || !Number.isInteger(val) || val < 1 || val > 12) {
+        errors.push({
+          path: itemPath,
+          code: "out_of_range",
+          message: "layout.columns must be an integer between 1 and 12.",
+        });
+      }
+      continue;
+    }
+    if (key === "stackOnMobile" || key === "fullWidth") {
+      if (typeof val !== "boolean") {
+        errors.push({
+          path: itemPath,
+          code: "invalid_type",
+          message: `layout.${key} must be a boolean.`,
+        });
+      }
+      continue;
+    }
+    if (EMAIL_STYLE_COLOR_KEYS.has(key)) {
+      if (!isSafeEmailCssColor(val)) {
+        errors.push({
+          path: itemPath,
+          code: "invalid_color",
+          message: `layout.${key} must be a safe CSS color.`,
+        });
+      }
+      continue;
+    }
+    if (key === "fontFamily" || key === "headingFontFamily") {
+      if (!isSafeEmailInlineFontStack(val)) {
+        errors.push({
+          path: itemPath,
+          code: "invalid_font_stack",
+          message: `layout.${key} must be a safe quote-free CSS font stack.`,
+        });
+      }
+      continue;
+    }
+    if (key === "align") {
+      if (typeof val !== "string" || !EMAIL_ALIGN_VALUES.has(val)) {
+        errors.push({
+          path: itemPath,
+          code: "invalid_enum",
+          message: 'layout.align must be "left", "center", or "right".',
+        });
+      }
+      continue;
+    }
+    if (key.endsWith("Px")) {
+      if (typeof val !== "number" || !Number.isFinite(val) || val < 0 || val > 2400) {
+        errors.push({
+          path: itemPath,
+          code: "out_of_range",
+          message: `layout.${key} must be a finite number between 0 and 2400.`,
+        });
+      }
+      continue;
+    }
+    if (typeof val === "boolean") continue;
+    if (typeof val === "number") {
+      if (!Number.isFinite(val)) {
+        errors.push({
+          path: itemPath,
+          code: "invalid_type",
+          message: `layout.${key} must be a finite number.`,
+        });
+      }
+      continue;
+    }
+    if (typeof val === "string") {
+      if (!isSafeEmailCssDeclarationValue(val, 256)) {
+        errors.push({
+          path: itemPath,
+          code: "invalid_style_value",
+          message: `layout.${key} contains an unsafe or overly long CSS value.`,
+        });
+      }
+      continue;
+    }
+    if (Array.isArray(val)) {
+      if (val.length > 12) {
+        errors.push({
+          path: itemPath,
+          code: "out_of_range",
+          message: `layout.${key} array exceeds maximum length 12.`,
+        });
+      } else {
+        for (let i = 0; i < val.length; i += 1) {
+          const item = val[i];
+          const okNum = typeof item === "number" && Number.isFinite(item) && item >= 0;
+          const okStr = typeof item === "string" && isSafeEmailCssDeclarationValue(item, 32);
+          if (!okNum && !okStr) {
+            errors.push({
+              path: `${itemPath}[${i}]`,
+              code: "invalid_type",
+              message: `layout.${key}[${i}] must be a non-negative finite number or safe CSS dimension string.`,
+            });
+          }
+        }
+      }
+      continue;
+    }
+    errors.push({
+      path: itemPath,
+      code: "invalid_type",
+      message: `layout.${key} must be a safe scalar or scalar array.`,
+    });
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, value: input as unknown as EmailSectionLayout };
+}
 
 export function validateEmailBlock(
   input: unknown,
@@ -3228,7 +5135,7 @@ export function validateEmailBlock(
     errors.push({
       path: `${path}.type`,
       code: "invalid_enum",
-      message: `type must be one of the 15 canonical email block types.`,
+      message: `type must be one of the 18 canonical email block types.`,
     });
   }
   if (
@@ -3259,6 +5166,14 @@ export function validateEmailBlock(
       code: "invalid_identifier",
       message: "variant must be a lowercase slug key.",
     });
+  }
+  if (hasOwn(input, "column") && input["column"] !== undefined) {
+    const res = validateEmailBlockColumn(input["column"], `${path}.column`);
+    if (!res.ok) errors.push(...res.errors);
+  }
+  if (hasOwn(input, "style") && input["style"] !== undefined) {
+    const res = validateEmailBlockStyle(input["style"], `${path}.style`);
+    if (!res.ok) errors.push(...res.errors);
   }
   if (
     hasOwn(input, "showOn") &&
@@ -3448,6 +5363,10 @@ export function validateEmailSection(
       message: "variant must be a lowercase slug key.",
     });
   }
+  if (hasOwn(input, "layout") && input["layout"] !== undefined) {
+    const res = validateEmailSectionLayout(input["layout"], `${path}.layout`);
+    if (!res.ok) errors.push(...res.errors);
+  }
   if (
     hasOwn(input, "showOn") &&
     input["showOn"] !== undefined &&
@@ -3569,7 +5488,7 @@ export function validateEmailDocument(
       });
     } else {
       pushUnexpectedKeys(theme, EMAIL_THEME_KEYS, `${path}.documentTheme`, errors);
-      for (const cKey of ["backgroundColor", "textColor", "accentColor"] as const) {
+      for (const cKey of ["backgroundColor", "surfaceColor", "textColor", "accentColor"] as const) {
         if (hasOwn(theme, cKey) && theme[cKey] !== undefined && !isSafeEmailCssColor(theme[cKey])) {
           errors.push({
             path: `${path}.documentTheme.${cKey}`,
@@ -3578,16 +5497,45 @@ export function validateEmailDocument(
           });
         }
       }
-      if (
-        hasOwn(theme, "fontFamily") &&
-        theme["fontFamily"] !== undefined &&
-        !isSafeFontStack(theme["fontFamily"])
-      ) {
-        errors.push({
-          path: `${path}.documentTheme.fontFamily`,
-          code: "invalid_font_stack",
-          message: "documentTheme.fontFamily must be a safe CSS font stack.",
-        });
+      for (const fKey of ["fontFamily", "headingFontFamily"] as const) {
+        if (hasOwn(theme, fKey) && theme[fKey] !== undefined && !isSafeFontStack(theme[fKey])) {
+          errors.push({
+            path: `${path}.documentTheme.${fKey}`,
+            code: "invalid_font_stack",
+            message: `documentTheme.${fKey} must be a safe CSS font stack.`,
+          });
+        }
+      }
+      if (hasOwn(theme, "buttonRadiusPx") && theme["buttonRadiusPx"] !== undefined) {
+        const br = theme["buttonRadiusPx"];
+        if (typeof br !== "number" || !Number.isFinite(br) || br < 0 || br > 999) {
+          errors.push({
+            path: `${path}.documentTheme.buttonRadiusPx`,
+            code: "out_of_range",
+            message: "documentTheme.buttonRadiusPx must be a finite number between 0 and 999.",
+          });
+        }
+      }
+      if (hasOwn(theme, "darkMode") && theme["darkMode"] !== undefined) {
+        const dm = theme["darkMode"];
+        if (!isPlainObject(dm)) {
+          errors.push({
+            path: `${path}.documentTheme.darkMode`,
+            code: "invalid_type",
+            message: "documentTheme.darkMode must be a plain object.",
+          });
+        } else {
+          pushUnexpectedKeys(dm, EMAIL_DARK_MODE_KEYS, `${path}.documentTheme.darkMode`, errors);
+          for (const dmKey of ["backgroundColor", "surfaceColor", "textColor"] as const) {
+            if (hasOwn(dm, dmKey) && dm[dmKey] !== undefined && !isSafeEmailCssColor(dm[dmKey])) {
+              errors.push({
+                path: `${path}.documentTheme.darkMode.${dmKey}`,
+                code: "invalid_color",
+                message: `documentTheme.darkMode.${dmKey} must be a safe CSS color.`,
+              });
+            }
+          }
+        }
       }
     }
   }

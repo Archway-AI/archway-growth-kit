@@ -16,7 +16,7 @@
       "maxLength": 128
     },
     "themeAdapter": {
-      "enum": ["shopify_os2", "archway_commerce_react", "campaigns_email"]
+      "enum": ["shopify_os2", "archway_commerce_react", "campaigns_email", "archway_content_mdx"]
     },
     "themeId": {
       "type": "string",
@@ -151,6 +151,7 @@
         },
         "propsSchema": { "$ref": "#/$defs/propsSchemaObject" },
         "tokenOverridesAllowed": {
+          "description": "Allowed Brand Kit design token override keys (non-secret metadata; allowlisted in MANIFEST_SAFE_METADATA_KEYS).",
           "type": "array",
           "uniqueItems": true,
           "items": {
@@ -163,9 +164,31 @@
           "type": "object",
           "additionalProperties": false,
           "minProperties": 1,
+          "anyOf": [
+            { "required": ["shopifySectionType"] },
+            { "required": ["shopifyBlockHandle"] },
+            { "required": ["reactExportName"] },
+            { "required": ["mdxComponentName"] },
+            { "required": ["emailBlockType"] }
+          ],
           "properties": {
             "shopifySectionType": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "shopifyBlockHandle": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "shopifyBlockTarget": {
+              "enum": ["section", "head"]
+            },
             "reactExportName": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "mdxComponentName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Z][A-Za-z0-9]*(?:\\.[A-Z][A-Za-z0-9]*)*$"
+            },
             "emailBlockType": {
               "enum": [
                 "text",
@@ -178,11 +201,14 @@
                 "columns",
                 "social",
                 "product",
+                "product_feed",
                 "coupon",
+                "dynamic_coupon",
                 "review_quote",
                 "video_thumbnail",
                 "table",
-                "html"
+                "html",
+                "universal_ref"
               ]
             }
           }
