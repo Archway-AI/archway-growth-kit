@@ -1,6 +1,6 @@
 {
   "name": "@archwayai/config-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "author": "Archway AI",
   "description": "Zero-dependency Estate Config-as-Code v1 primitives: canonical JSON hashing, config envelopes, $secretRef guards, diff/plan/receipt contracts, default-deny permission audits, checksum-pinned agent-pack verification, and agent-native CLI envelopes",
