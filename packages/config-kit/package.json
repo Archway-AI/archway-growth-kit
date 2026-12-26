@@ -40,6 +40,14 @@
       "types": "./dist/plan.d.ts",
       "import": "./dist/plan.js"
     },
+    "./adapter": {
+      "types": "./dist/adapter.d.ts",
+      "import": "./dist/adapter.js"
+    },
+    "./conformance": {
+      "types": "./dist/conformance.d.ts",
+      "import": "./dist/conformance.js"
+    },
     "./agent-pack": {
       "types": "./dist/agent-pack.d.ts",
       "import": "./dist/agent-pack.js"
