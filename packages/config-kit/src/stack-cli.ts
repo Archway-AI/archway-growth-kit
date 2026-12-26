@@ -15,7 +15,7 @@ import {
   verifyBrandStackPacks,
 } from "./stack.ts";
 
-export const STACK_CLI_VERSION = "0.1.0" as const;
+export const STACK_CLI_VERSION = "0.2.0" as const;
 
 export const STACK_CLI_HELP = `archway-stack v${STACK_CLI_VERSION} - Zero-dependency Estate Config-as-Code v1 brand stack CLI
 

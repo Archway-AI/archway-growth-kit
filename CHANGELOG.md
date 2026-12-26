@@ -8,7 +8,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- `@archwayai/config-kit`: added canonical `archway.config-adapter.v1` contract (`@archwayai/config-kit/adapter`, also re-exported from `@archwayai/config-kit`) defining `ConfigAdapter`, `TenantContext`, `ConfigPrincipal`, `ConfigPlanEnvelope`, `ApplyResult`, secret-scrubbing `ConfigAdapterError`, and pure fail-closed precondition guards (`assertPlanPreconditions`, `assertValidTenantContext`, `assertConfigSchemaAndVersion`, `assertNoAdapterSecrets`, `assertRevisionMatches`), plus a runner-agnostic conformance harness (`@archwayai/config-kit/conformance`, `runConfigAdapterConformanceSuite`) enforcing all 9 mandatory config-as-code invariants across `vitest`, `node:test`, and standalone scripts.
 - `@archwayai/block-ast` (workspace-only, not yet published to npm): new zero-dependency Apache-2.0 Unified Archway Component & Patch System (`@archwayai/block-ast/{schema,patch,lint,signifiers,compilers,mcp}`) providing Draft 2020-12 JSON Schemas and strict runtime validators for `archway-brand-kit/1`, `archway-component-manifest/1`, `archway-page-block/1`, `archway-email-block/1`, and `archway-ast-patch/1`; immutable surgical AST patching with integer/opaque CAS, orthogonal parent/child lock enforcement (`locked`, `copy_only`, `style_locked`), and anti-laundering transition validators; deterministic WCAG 2.1, `showIf`, editorial MDX, Gmail clipping, Liquid sandbox, and XSS/secret/PII preflight linting; escaped DOM/email signifiers; Shopify OS 2.0 `type: "apps"`, App Proxy, and Brand Kit CSS compilers; unified 7-tool MCP/skills contracts; and pre-`0.1.0` security, schema, compiler, and MCP hardening.
 - `@archwayai/app-cli` (workspace-only, not yet published to npm): new zero-dependency Apache-2.0 CLI (`archway-app`) and TypeScript SDK (`@archwayai/app-cli/{manifest,starters,dev-sync,cli}`) for `archway.app.v1` GitHub-repo apps with `init`, `validate` (schema, byte caps, SHA-256 artifact digests), `plan` (multi-host install planning), `dev` (live-sync to Shadow Commerce and Estate hosts behind a Shadow safety fence), and three turnkey starter repos under `examples/app-starters/` (`function`, `webhook`, `console-studio`).
 
@@ -16,6 +15,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - `@archwayai/host-kit`: the Shopify shell no longer requests `write_discounts` when a store turns on Reviews, which cannot create discount codes. Convert still requests it, so the app manifest is unchanged.
 - CI: wired a `postgres:18` service container with `DATABASE_URL` into `.github/workflows/ci.yml` so `@archwayai/workflow-kit`'s real PostgreSQL 18 `SKIP LOCKED` / `READ COMMITTED` concurrency suite (`packages/workflow-kit/test/postgres-runner.pg.test.ts`) runs on every pull request and `main` push across Node 24 and Node 26.
+
+## [0.2.0] - 2026-12-26 (`@archwayai/config-kit`)
+
+### Added
+
+- `@archwayai/config-kit`: added canonical `archway.config-adapter.v1` contract (`@archwayai/config-kit/adapter`, also re-exported from `@archwayai/config-kit`) defining `ConfigAdapter`, `TenantContext`, `ConfigPrincipal`, `ConfigPlanEnvelope`, `ApplyResult`, secret-scrubbing `ConfigAdapterError`, and pure fail-closed precondition guards (`assertPlanPreconditions`, `assertValidTenantContext`, `assertConfigSchemaAndVersion`, `assertNoAdapterSecrets`, `assertRevisionMatches`), plus a runner-agnostic conformance harness (`@archwayai/config-kit/conformance`, `runConfigAdapterConformanceSuite`) enforcing all 9 mandatory config-as-code invariants across `vitest`, `node:test`, and standalone scripts.
 
 ## [0.1.0] - 2026-12-23 (`@archwayai/migration-kit`)
 
