@@ -5,6 +5,7 @@ import {
   isSecretRefObject,
   RawSecretError,
   scanForRawSecrets,
+  scanStringForRawSecrets,
   SECRET_REF_SCHEMES,
   validateSecretRef,
 } from "../src/secrets.ts";
@@ -290,5 +291,36 @@ describe("raw secret scanning & assertion", () => {
     };
     expect(scanForRawSecrets(doc).length).toBeGreaterThan(0);
     expect(scanForRawSecrets(doc, { allowEnvPlaceholders: true })).toEqual([]);
+  });
+});
+
+describe("secret values next to other text", () => {
+  const token = (first: string) =>
+    [`${["ey", "J"].join("")}${first}`, `${["ey", "J"].join("")}bbbbbbbb`, "cccccccc"].join(".");
+  const key = (middle: string) => [["-----", "BEGIN"].join(""), "PRIVATE KEY-----"].join(middle);
+  const address = (before: string, credentials: string) =>
+    `${before}${["https:", "", `${credentials}@db.example`].join("/")}`;
+
+  it.each([
+    [`see x.${token("aaaaaaaa")} now`, "jwt_token"],
+    [`a${token("aaaaaaaa")}`, null],
+    [token("aaaa"), null],
+    [key(" "), "pem_private_key"],
+    [key(" RSA "), "pem_private_key"],
+    [key("\nEC\n"), "pem_private_key"],
+    [key(""), null],
+    [key(" rsa "), null],
+    [address("", "user:pass"), "url_embedded_credentials"],
+    [address("a+b.", ":pass"), "url_embedded_credentials"],
+    [address("", "user"), null],
+  ])("%j gives %s", (text, rule) => {
+    expect(scanStringForRawSecrets(text)).toBe(rule);
+  });
+
+  it("permits an address with a placeholder, and finds the real one after it", () => {
+    const placeholder = address("DB_", "user:${PASS}");
+    const scan = (text: string) => scanStringForRawSecrets(text, { allowEnvPlaceholders: true });
+    expect(scan(address("", "user:${PASS}"))).toBeNull();
+    expect(scan(`${placeholder},${address("", "user:pass")}`)).toBe("url_embedded_credentials");
   });
 });
