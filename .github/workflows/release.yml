@@ -19,7 +19,7 @@ on:
           - app-cli
         default: all
       dry_run:
-        description: "Run pnpm publish --dry-run only (do not publish to npm)"
+        description: "Run npm publish --dry-run only (do not publish to npm)"
         type: boolean
         default: true
 
@@ -45,7 +45,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm verify
@@ -55,12 +54,19 @@ jobs:
           TARGET: ${{ inputs.package }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          set -euo pipefail
+          unset NODE_AUTH_TOKEN NPM_CONFIG_USERCONFIG
+          PACK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$PACK_DIR"' EXIT
           if [ -n "$NPM_TOKEN" ]; then
-            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > ~/.npmrc
+            NPMRC_FILE="$PACK_DIR/.npmrc"
+            (umask 077 && printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$NPMRC_FILE")
+            export NPM_CONFIG_USERCONFIG="$NPMRC_FILE"
           fi
+          echo "Using npm $(npm --version) (OIDC URL present: $([ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && echo yes || echo no), auth mode: $([ -n "$NPM_TOKEN" ] && echo token || echo oidc))"
           publish_one() {
             local dir="$1"
-            local name version published
+            local name version published tarball
             name=$(node -p "JSON.parse(require('node:fs').readFileSync('$dir/package.json', 'utf8')).name")
             version=$(node -p "JSON.parse(require('node:fs').readFileSync('$dir/package.json', 'utf8')).version")
             echo "=== Checking ${name}@${version} ($dir) ==="
@@ -69,10 +75,17 @@ jobs:
               echo "Skipping ${name}@${version} (already published on registry.npmjs.org)"
               return
             fi
+            echo "=== Packing ${name}@${version} ($dir) ==="
+            tarball=$(cd "$dir" && pnpm pack --pack-destination "$PACK_DIR" | tail -n 1)
+            if [ -z "$tarball" ] || [ ! -f "$tarball" ]; then
+              echo "ERROR: pnpm pack did not produce a tarball for ${name}@${version} ($dir)" >&2
+              exit 1
+            fi
+            echo "=== Publishing ${name}@${version} ($tarball) via native npm CLI ==="
             if [ "$DRY_RUN" = "true" ]; then
-              (cd "$dir" && pnpm publish --access public --no-git-checks --dry-run)
+              npm publish "$tarball" --access public --registry https://registry.npmjs.org --dry-run
             else
-              (cd "$dir" && pnpm publish --access public --no-git-checks --provenance)
+              npm publish "$tarball" --access public --provenance --registry https://registry.npmjs.org --loglevel verbose
             fi
           }
           if [ "$TARGET" = "all" ] || [ "$TARGET" = "host-kit" ]; then
