@@ -27,6 +27,10 @@ permissions:
   contents: read
   id-token: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish:
     name: Publish @archwayai/${{ inputs.package }}
