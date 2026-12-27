@@ -17,6 +17,7 @@ on:
           - migration-kit
           - block-ast
           - app-cli
+          - pg-scope
         default: all
       dry_run:
         description: "Run npm publish --dry-run only (do not publish to npm)"
@@ -114,4 +115,7 @@ jobs:
           fi
           if [ "$TARGET" = "all" ] || [ "$TARGET" = "app-cli" ]; then
             publish_one packages/app-cli
+          fi
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "pg-scope" ]; then
+            publish_one packages/pg-scope
           fi
