@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const PKG_ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -40,6 +41,7 @@ describe("pg-scope zero-dependency & clean-room boundaries", () => {
     join(PKG_ROOT, "README.md"),
     join(PKG_ROOT, "package.json"),
     join(PKG_ROOT, "NOTICE"),
+    ...walkFiles(join(PKG_ROOT, "docs"), () => true),
   ];
   const allScannedFiles = [...srcFiles, ...tsFiles(TEST), ...packageDocFiles];
 
@@ -51,15 +53,33 @@ describe("pg-scope zero-dependency & clean-room boundaries", () => {
   });
 
   it("imports only allowed Node built-ins (node:async_hooks, node:crypto) and relative .ts modules in src/", () => {
-    const importRe = /^\s*(?:import|export)\s+(?:type\s+)?[\s\S]*?\sfrom\s+["']([^"']+)["']/gm;
     for (const file of srcFiles) {
-      const text = readFileSync(file, "utf8");
-      for (const match of text.matchAll(importRe)) {
-        const spec = match[1] ?? "";
-        const isRelative = spec.startsWith("./") && spec.endsWith(".ts");
-        const isAllowedBuiltin = ALLOWED_NODE_BUILTINS.has(spec);
-        expect(isRelative || isAllowedBuiltin, `${file}: disallowed import "${spec}"`).toBe(true);
+      const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
+      function visit(node: ts.Node): void {
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+          if (node.moduleSpecifier) checkImport(node.moduleSpecifier);
+        } else if (
+          ts.isCallExpression(node) &&
+          node.expression.kind === ts.SyntaxKind.ImportKeyword
+        ) {
+          checkImport(node.arguments[0]);
+        } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+          checkImport(node.argument.literal);
+        }
+        ts.forEachChild(node, visit);
       }
+      function checkImport(specifier: ts.Node | undefined): void {
+        if (!specifier || !ts.isStringLiteralLike(specifier)) {
+          throw new Error(`${file}: expected a literal import specifier`);
+        }
+        const spec = specifier.text;
+        const isRelative = spec.startsWith("./") && spec.endsWith(".ts");
+        expect(
+          isRelative || ALLOWED_NODE_BUILTINS.has(spec),
+          `${file}: disallowed import "${spec}"`,
+        ).toBe(true);
+      }
+      visit(source);
     }
   });
 
@@ -77,7 +97,7 @@ describe("pg-scope zero-dependency & clean-room boundaries", () => {
     }
   });
 
-  it("contains zero clean-room violations across src/, test/, README.md, package.json, and NOTICE", () => {
+  it("contains zero clean-room violations across source, tests, and package documentation", () => {
     const banned = buildCleanRoomBannedPatterns();
     for (const file of allScannedFiles) {
       const text = readFileSync(file, "utf8");
