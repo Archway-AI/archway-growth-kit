@@ -207,6 +207,33 @@ describe("posture expectations independent of capture", () => {
     }
   });
 
+  it("reports owner control and extension review for both objects sharing a name", () => {
+    const identity = ["audit", "item"];
+    const shared = { identity, owner: "app", extension: "ext" };
+    const manifest = {
+      ...base,
+      relations: [{ ...base.relations[0]!, ...shared }],
+      routines: [{ ...base.routines[0]!, ...shared }],
+    };
+    const required = {
+      ...expectations,
+      relations: [{ ...expectations.relations[0]!, owner: "app" }],
+      routines: [{ ...expectations.routines[0]!, identity, owner: "app" }],
+    };
+    try {
+      assertPrivilegePosture(manifest, required);
+      throw new Error("expected owner and extension failures");
+    } catch (error) {
+      expect(error).toBeInstanceOf(PgPrivilegePostureError);
+      expect((error as PgPrivilegePostureError).violations).toEqual([
+        { code: "RUNTIME_OWNER_CONTROL", kind: "RELATION", identity },
+        { code: "RUNTIME_OWNER_CONTROL", kind: "ROUTINE", identity },
+        { code: "UNREVIEWED_EXTENSION_OBJECT", kind: "RELATION", identity },
+        { code: "UNREVIEWED_EXTENSION_OBJECT", kind: "ROUTINE", identity },
+      ]);
+    }
+  });
+
   it.each([
     null,
     [],
@@ -267,19 +294,20 @@ describe("query-only client failures", () => {
     interval_style: "postgres",
     timezone: "UTC",
   };
-  it.each([
-    ["missing definer-only owner", ["app"]],
-    ["unreachable extra role", ["app", "owner", "other"]],
-  ] as const)("rejects a graph with a %s", async (_, names) => {
+  function graphClient(
+    names: readonly string[],
+    roles: string[],
+    implicit: { member: string }[] = [],
+  ) {
     const transaction = [{ pid: 100, started: "fixed" }];
     const object = { owner: "admin", acl_default: false, oid: "1" };
     const responses = [
       [settings],
       transaction,
       [{ name: "audit" }],
-      [{ name: "app" }],
+      roles.map((name) => ({ name })),
       names.map((name, i) => ({ ...base.roles[0]!, name, oid: String(10 + i) })),
-      [],
+      implicit,
       [],
       [{ count: 0 }],
       names.flatMap((actor) =>
@@ -321,9 +349,34 @@ describe("query-only client failures", () => {
         return { rows: responses.shift() };
       },
     } as unknown as PgQueryClient;
+    return client;
+  }
+
+  it.each([
+    ["missing definer-only owner", ["app"]],
+    ["unreachable extra role", ["app", "owner", "other"]],
+  ] as const)("rejects a graph with a %s", async (_, names) => {
+    const client = graphClient(names, options.roles);
     await expect(capturePrivilegeManifest(client, options)).rejects.toThrow(
       "Incomplete privilege role graph",
     );
+  });
+
+  it("requires exactly the implicit membership of a captured database owner", async () => {
+    const roles = ["app", "pg_database_owner"];
+    const names = [...roles, "owner"];
+    const scope = { ...options, roles };
+    const outside = await capturePrivilegeManifest(graphClient(names, roles), scope);
+    expect(outside.implicitMemberships).toEqual([]);
+    const unknown = graphClient(names, roles, [{ member: "other" }]);
+    await expect(capturePrivilegeManifest(unknown, scope)).rejects.toThrow(
+      "Incomplete implicit database-owner membership",
+    );
+
+    const insideRoles = [...roles, "admin"];
+    const inside = graphClient([...names, "admin"], insideRoles, [{ member: "admin" }]);
+    const captured = await capturePrivilegeManifest(inside, { ...scope, roles: insideRoles });
+    expect(captured.implicitMemberships).toEqual([{ member: "admin", role: "pg_database_owner" }]);
   });
 
   it.each([

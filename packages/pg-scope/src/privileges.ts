@@ -217,12 +217,25 @@ export function assertPrivilegePosture(
     for (const grant of grants.values())
       violations.push({ code, kind, identity, direction: "excess", grant });
   };
+  const switchable = new Set([
+    manifest.scope.runtimeRole,
+    ...manifest.roleChecks
+      .filter((c) => c.subject === manifest.scope.runtimeRole && c.set)
+      .map((c) => c.target),
+  ]);
+  const controlled = (owner: string): boolean =>
+    switchable.has(owner) ||
+    manifest.roleChecks.some(
+      (c) => switchable.has(c.subject) && c.target === owner && (c.usage || c.set),
+    );
   const compareObjects = (
     kind: NonNullable<PgPrivilegeViolation["kind"]>,
     actual: readonly PgPrivilegeObject[],
     expected: readonly PgExpectedObject[],
   ): void => {
     for (const x of actual) {
+      if (controlled(x.owner))
+        violations.push({ code: "RUNTIME_OWNER_CONTROL", kind, identity: x.identity });
       const want = expected.find((e) => matches(e.identity, x.identity));
       if (!want) add(`UNEXPECTED_${kind}`, x.identity);
       else {
@@ -314,26 +327,8 @@ export function assertPrivilegePosture(
     )
       add("UNEXPECTED_MEMBERSHIP", [edge.member, edge.role]);
   }
-  const switchable = new Set([
-    manifest.scope.runtimeRole,
-    ...manifest.roleChecks
-      .filter((c) => c.subject === manifest.scope.runtimeRole && c.set)
-      .map((c) => c.target),
-  ]);
-  const controlled = (owner: string): boolean =>
-    switchable.has(owner) ||
-    manifest.roleChecks.some(
-      (c) => switchable.has(c.subject) && c.target === owner && (c.usage || c.set),
-    );
   const runtimeAccess = (principal: PgPrincipal): boolean =>
     principal.kind === "public" || switchable.has(principal.name);
-  for (const object of [
-    manifest.database,
-    ...manifest.schemas,
-    ...manifest.relations,
-    ...manifest.routines,
-  ])
-    if (controlled(object.owner)) add("RUNTIME_OWNER_CONTROL", object.identity);
   for (const access of manifest.database.access) {
     if (
       runtimeAccess(access.principal) &&
@@ -360,7 +355,11 @@ export function assertPrivilegePosture(
         (x) => x.kind === "relation" && matches(x.identity, relation.identity),
       )
     )
-      add("UNREVIEWED_EXTENSION_OBJECT", relation.identity);
+      violations.push({
+        code: "UNREVIEWED_EXTENSION_OBJECT",
+        kind: "RELATION",
+        identity: relation.identity,
+      });
     if (relation.kind === "r" || relation.kind === "p") {
       const exempt = requirements.nonTenantTables.some((x) => matches(x, relation.identity));
       if (!exempt) {
@@ -421,7 +420,11 @@ export function assertPrivilegePosture(
         (x) => x.kind === "routine" && matches(x.identity, routine.identity),
       )
     )
-      add("UNREVIEWED_EXTENSION_OBJECT", routine.identity);
+      violations.push({
+        code: "UNREVIEWED_EXTENSION_OBJECT",
+        kind: "ROUTINE",
+        identity: routine.identity,
+      });
     if (
       routine.searchPath === null ||
       routine.searchPath.length !== 1 ||

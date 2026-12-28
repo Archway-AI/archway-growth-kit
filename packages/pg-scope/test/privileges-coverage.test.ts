@@ -8,6 +8,7 @@ import {
   type PgAclFact,
   type PgPrivilegeManifest,
   type PgPrivilegeRequirements,
+  type PgPrivilegeViolation,
   type PgQueryClient,
 } from "../src/privileges.ts";
 
@@ -33,13 +34,18 @@ function violation(
   requirements: PgPrivilegeRequirements,
   code: string,
   identity: readonly string[],
+  detail: Pick<PgPrivilegeViolation, "kind"> = {},
 ) {
   try {
     assertPrivilegePosture(manifest, requirements);
     throw new Error("expected posture failure");
   } catch (error) {
     expect(error).toBeInstanceOf(PgPrivilegePostureError);
-    expect((error as PgPrivilegePostureError).violations).toContainEqual({ code, identity });
+    expect((error as PgPrivilegePostureError).violations).toContainEqual({
+      code,
+      identity,
+      ...detail,
+    });
   }
 }
 
@@ -282,7 +288,9 @@ describe.runIf(Boolean(databaseUrl))("privilege capture coverage on PostgreSQL 1
         member: app,
         role: "pg_database_owner",
       });
-      violation(changed, requirements, "RUNTIME_OWNER_CONTROL", ["current_database"]);
+      violation(changed, requirements, "RUNTIME_OWNER_CONTROL", ["current_database"], {
+        kind: "DATABASE",
+      });
       await admin.query(`ALTER DATABASE "${database}" OWNER TO CURRENT_USER`);
       assertPrivilegePosture(await capture(), requirements);
     });
@@ -297,7 +305,9 @@ describe.runIf(Boolean(databaseUrl))("privilege capture coverage on PostgreSQL 1
       );
       const changed = await capture();
       expect(changed.relations.find((r) => r.identity[1] === "items")?.extension).toBe("hstore");
-      violation(changed, requirements, "UNREVIEWED_EXTENSION_OBJECT", ["audit", "items"]);
+      violation(changed, requirements, "UNREVIEWED_EXTENSION_OBJECT", ["audit", "items"], {
+        kind: "RELATION",
+      });
       expect(() =>
         assertPrivilegePosture(changed, {
           ...requirements,

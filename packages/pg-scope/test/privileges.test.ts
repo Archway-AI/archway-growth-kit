@@ -453,6 +453,21 @@ function expectField(
   );
 }
 
+function expectDatabaseGrantDiff(before: PgPrivilegeManifest, after: PgPrivilegeManifest) {
+  const diff = diffPrivilegeManifests(before, after);
+  expect(diff.changes).toMatchObject([
+    {
+      kind: "database",
+      identity: ["current_database"],
+      fields: (["access", "acl"] as const).map((name) => ({
+        name,
+        before: expect.arrayContaining([...before.database[name]]),
+        after: expect.arrayContaining([...after.database[name]]),
+      })),
+    },
+  ]);
+}
+
 function expectViolation(
   manifest: PgPrivilegeManifest,
   requirements: PgPrivilegeRequirements,
@@ -488,22 +503,30 @@ function expectRolePath(
   expect(manifest.roleChecks).toContainEqual({ subject, target, ...predicates });
 }
 
-function expectMembership(
+async function expectMembership(
+  pool: Pool,
   manifest: PgPrivilegeManifest,
   member: string,
   role: string,
   options: Omit<PgPrivilegeManifest["memberships"][number], "member" | "role" | "grantor">,
 ) {
-  expect(manifest.memberships).toContainEqual({
-    member,
-    role,
-    grantor: manifest.database.owner,
-    ...options,
-  });
+  const { rows } = await pool.query<{ grantor: string }>(
+    `SELECT pg_catalog.pg_get_userbyid(grantor) AS grantor
+     FROM pg_catalog.pg_auth_members
+     WHERE member = $1::regrole AND roleid = $2::regrole`,
+    [member, role],
+  );
+  expect(rows).toHaveLength(1);
+  const grantor = rows[0]!.grantor;
+  expect(manifest.memberships).toContainEqual({ member, role, grantor, ...options });
+  return [member, role, grantor];
 }
 
 // All interpolated identifiers are generated locally from hexadecimal bytes.
-async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<void> {
+async function withFixture(
+  run: (fixture: Fixture) => Promise<void>,
+  { separateAdmin = false } = {},
+): Promise<void> {
   const suffix = randomBytes(8).toString("hex");
   const database = `priv_test_${suffix}`;
   const app = `priv_app_${suffix}`;
@@ -526,10 +549,18 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
       await admin.query(`CREATE ROLE "${role}" NOLOGIN NOSUPERUSER NOBYPASSRLS`);
       createdRoles.push(role);
     }
+    const fixtureAdmin = `priv_admin_${suffix}`;
+    if (separateAdmin) {
+      await admin.query(`CREATE ROLE "${fixtureAdmin}" NOLOGIN SUPERUSER`);
+      createdRoles.push(fixtureAdmin);
+      await admin.query(`SET ROLE "${fixtureAdmin}"`);
+    }
     await admin.query(`CREATE DATABASE "${database}"`);
     createdDatabase = true;
+    if (separateAdmin) await admin.query("RESET ROLE");
     const url = new URL(databaseUrl as string);
     url.pathname = `/${database}`;
+    if (separateAdmin) url.searchParams.set("options", `-c role=${fixtureAdmin}`);
     pool = new Pool({ connectionString: url.toString(), max: 1 });
     await pool.query(`
       REVOKE ALL ON DATABASE "${database}" FROM PUBLIC;
@@ -637,6 +668,23 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
     });
   });
 
+  it("resolves membership grants independently of a non-bootstrap fixture administrator", async () => {
+    await withFixture(
+      async ({ pool, app, group, capture, requirements }) => {
+        await pool.query(`GRANT "${group}" TO "${app}" WITH INHERIT TRUE, SET FALSE`);
+        const manifest = await capture();
+        expect(manifest.database.owner).toBe(requirements.database.owner);
+        const [, , grantor] = await expectMembership(pool, manifest, app, group, {
+          inherit: true,
+          set: false,
+          admin: false,
+        });
+        expect(grantor).not.toBe(manifest.database.owner);
+      },
+      { separateAdmin: true },
+    );
+  });
+
   it("distinguishes inheritance, role switching and membership for a benign group", async () => {
     await withFixture(async ({ pool, app, group, capture, requirements: base }) => {
       const requirements = {
@@ -652,7 +700,7 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
         await pool.query(`GRANT "${group}" TO "${app}" WITH INHERIT ${inherit}, SET ${set}`);
         const changed = await capture();
         expectRolePath(changed, app, group, { member: true, usage: inherit, set, admin: false });
-        expectMembership(changed, app, group, { inherit, set, admin: false });
+        await expectMembership(pool, changed, app, group, { inherit, set, admin: false });
         expect(() => assertPrivilegePosture(changed, requirements)).not.toThrow();
         await pool.query(`REVOKE "${group}" FROM "${app}"`);
         const restored = await capture();
@@ -804,6 +852,7 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
             ...baseline.database.acl,
             ...grants([[base.database.owner, grantee, [privilege]]]),
           ];
+          expectDatabaseGrantDiff(baseline, changed);
           expect(changed.database.acl).toHaveLength(acl.length);
           expect(changed.database.acl).toEqual(expect.arrayContaining(acl));
           expect(access(changed.database, app, privilege)?.allowed).toBe(true);
@@ -874,11 +923,20 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
           set: false,
           admin: false,
         });
-        expectMembership(baseline, app, bridge, { inherit: false, set: true, admin: false });
-        expectMembership(baseline, bridge, group, { inherit: true, set: false, admin: false });
+        await expectMembership(pool, baseline, app, bridge, {
+          inherit: false,
+          set: true,
+          admin: false,
+        });
+        await expectMembership(pool, baseline, bridge, group, {
+          inherit: true,
+          set: false,
+          admin: false,
+        });
         await pool.query(`GRANT CREATE ON DATABASE "${database}" TO "${group}"`);
         const changed = await capture();
         expect(access(changed.database, app, "CREATE")?.allowed).toBe(false);
+        expectDatabaseGrantDiff(baseline, changed);
         expect(access(changed.database, bridge, "CREATE")?.allowed).toBe(true);
         const acl = [...base.database.acl, ...grants([[base.database.owner, group, ["CREATE"]]])];
         expectViolation(
@@ -888,7 +946,9 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
           [bridge, "CREATE"],
         );
         await pool.query(`REVOKE CREATE ON DATABASE "${database}" FROM "${group}"`);
-        expect(await capture()).toEqual(baseline);
+        const restored = await capture();
+        expect(restored).toEqual(baseline);
+        assertPrivilegePosture(restored, requirements);
       },
     );
   });
@@ -913,28 +973,41 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
 
   it("detects each RLS control independently and clears the violation on restoration", async () => {
     await withFixture(async ({ pool, app, capture, requirements }) => {
-      for (const [change, restore, code] of [
+      const baseline = await capture();
+      assertPrivilegePosture(baseline, requirements);
+      const identity = ["audit", "items"];
+      for (const [change, restore, code, field] of [
         [
           "ALTER TABLE audit.items DISABLE ROW LEVEL SECURITY",
           "ALTER TABLE audit.items ENABLE ROW LEVEL SECURITY",
           "RLS_DISABLED",
+          "rowSecurity",
         ],
         [
           "ALTER TABLE audit.items NO FORCE ROW LEVEL SECURITY",
           "ALTER TABLE audit.items FORCE ROW LEVEL SECURITY",
           "RLS_NOT_FORCED",
+          "forceRowSecurity",
         ],
         [
           "DROP POLICY tenant ON audit.items",
           `CREATE POLICY tenant ON audit.items TO "${app}" USING (true) WITH CHECK (true)`,
           "MISSING_POLICY",
+          null,
         ],
-      ]) {
-        await pool.query(change!);
-        expectViolation(await capture(), requirements, code!, ["audit", "items"]);
-        await pool.query(restore!);
+      ] as const) {
+        await pool.query(change);
+        const changed = await capture();
+        if (field) expectField(baseline, changed, "relations", identity, field, true, false);
+        else
+          expect(diffPrivilegeManifests(baseline, changed).removals).toMatchObject([
+            { kind: "policies", identity: [...identity, "tenant"] },
+          ]);
+        expectViolation(changed, requirements, code, identity);
+        await pool.query(restore);
         const restored = await capture();
-        expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
+        expect(restored).toEqual(baseline);
+        assertPrivilegePosture(restored, requirements);
       }
     });
   });
@@ -1116,19 +1189,19 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
           set: false,
           admin: false,
         });
-        expectMembership(changed, app, bridge, { inherit: false, set: true, admin: false });
-        expectMembership(changed, bridge, group, { inherit: true, set: false, admin: false });
+        await expectMembership(pool, changed, app, bridge, {
+          inherit: false,
+          set: true,
+          admin: false,
+        });
+        const identity = await expectMembership(pool, changed, bridge, group, {
+          inherit: true,
+          set: false,
+          admin: false,
+        });
         await pool.query(`GRANT "${group}" TO "${bridge}" WITH INHERIT TRUE, SET TRUE`);
         const switchable = await capture();
-        expectField(
-          changed,
-          switchable,
-          "memberships",
-          [bridge, group, base.database.owner],
-          "set",
-          false,
-          true,
-        );
+        expectField(changed, switchable, "memberships", identity, "set", false, true);
         expectViolation(switchable, requirements, "PRIVILEGED_SET_ROLE", [app, group]);
         expectRolePath(switchable, app, group, {
           member: true,
@@ -1142,7 +1215,11 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
           set: true,
           admin: false,
         });
-        expectMembership(switchable, bridge, group, { inherit: true, set: true, admin: false });
+        await expectMembership(pool, switchable, bridge, group, {
+          inherit: true,
+          set: true,
+          admin: false,
+        });
         await pool.query(`GRANT "${group}" TO "${bridge}" WITH SET FALSE`);
         expect(await capture()).toEqual(changed);
         await pool.query(`ALTER ROLE "${group}" NO${attribute}`);
@@ -1167,7 +1244,11 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
         baseline,
         delegated,
         "memberships",
-        [app, group, base.database.owner],
+        await expectMembership(pool, delegated, app, group, {
+          inherit: false,
+          set: false,
+          admin: true,
+        }),
         "admin",
         false,
         true,
@@ -1178,7 +1259,6 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
         set: false,
         admin: true,
       });
-      expectMembership(delegated, app, group, { inherit: false, set: false, admin: true });
       expectViolation(delegated, requirements, "MEMBERSHIP_ADMIN", [app, group]);
       await pool.query(`REVOKE ADMIN OPTION FOR "${group}" FROM "${app}"`);
       const restored = await capture();
@@ -1189,7 +1269,11 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
         set: false,
         admin: false,
       });
-      expectMembership(restored, app, group, { inherit: false, set: false, admin: false });
+      await expectMembership(pool, restored, app, group, {
+        inherit: false,
+        set: false,
+        admin: false,
+      });
       expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
     });
   });
@@ -1298,8 +1382,16 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
       await pool.query(`GRANT "${worker}" TO "${bridge}" WITH INHERIT FALSE, SET FALSE`);
       const linked = await capture();
       expectRolePath(linked, app, worker, { member: true, usage: false, set: false, admin: false });
-      expectMembership(linked, app, bridge, { inherit: false, set: false, admin: false });
-      expectMembership(linked, bridge, worker, { inherit: false, set: false, admin: false });
+      await expectMembership(pool, linked, app, bridge, {
+        inherit: false,
+        set: false,
+        admin: false,
+      });
+      const identity = await expectMembership(pool, linked, bridge, worker, {
+        inherit: false,
+        set: false,
+        admin: false,
+      });
       const predicates = await pool.query<{ member: boolean; usage: boolean; can_set: boolean }>(
         "SELECT pg_catalog.pg_has_role($1, $2, 'MEMBER') AS member, pg_catalog.pg_has_role($1, $2, 'USAGE') AS usage, pg_catalog.pg_has_role($1, $2, 'SET') AS can_set",
         [app, worker],
@@ -1308,7 +1400,7 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
       expect(diffPrivilegeManifests(indirect, linked).additions).toContainEqual(
         expect.objectContaining({
           kind: "memberships",
-          identity: [bridge, worker, baseline.database.owner],
+          identity,
         }),
       );
       expectViolation(linked, approved, "WORKER_MEMBERSHIP", [app, worker]);
@@ -1453,6 +1545,7 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
           grantable: false,
         },
       ];
+      expectDatabaseGrantDiff(revoked, granted);
       expect(access(granted.database, null, "TEMPORARY")?.allowed).toBe(true);
       expectViolation(
         granted,
@@ -1461,7 +1554,9 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
         ["PUBLIC", "TEMPORARY"],
       );
       await pool.query(`REVOKE TEMPORARY ON DATABASE "${database}" FROM PUBLIC`);
-      expect(await capture()).toEqual(revoked);
+      const restored = await capture();
+      expect(restored).toEqual(revoked);
+      assertPrivilegePosture(restored, requirements);
     });
   });
 
@@ -1534,7 +1629,11 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
         baseline,
         changed,
         "memberships",
-        [worker, group, base.database.owner],
+        await expectMembership(pool, changed, worker, group, {
+          inherit: true,
+          set: false,
+          admin: false,
+        }),
         "inherit",
         false,
         true,

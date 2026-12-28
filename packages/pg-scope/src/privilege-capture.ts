@@ -398,8 +398,9 @@ export async function capturePrivilegeManifest(
     ["CONNECT", "CREATE", "TEMPORARY"],
   );
   if (
-    roleNames.includes(database.owner) &&
-    !implicitMemberships.some((edge) => edge.member === database.owner)
+    roleNames.includes(database.owner)
+      ? implicitMemberships[0]?.member !== database.owner
+      : implicitMemberships.length !== 0
   )
     throw new Error("Incomplete implicit database-owner membership");
   const schemaRows = await query(
