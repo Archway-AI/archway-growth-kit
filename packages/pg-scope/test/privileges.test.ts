@@ -10,6 +10,7 @@ import {
   type PgPrivilegeManifest,
   type PgPrivilegeRequirements,
   type PgQueryClient,
+  type PgPrivilegeObject,
 } from "../src/privileges.ts";
 
 const databaseUrl = process.env.PG_SCOPE_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -316,13 +317,17 @@ describe("privilege manifest operations", () => {
         throw new Error("expected posture failure");
       } catch (error) {
         expect(error).toBeInstanceOf(PgPrivilegePostureError);
-        expect((error as PgPrivilegePostureError).violations).toContainEqual({ code, identity });
+        expect((error as PgPrivilegePostureError).violations).toContainEqual(
+          expect.objectContaining({ code, identity }),
+        );
       }
     }
   });
 });
 
 interface Fixture {
+  database: string;
+  requirements: PgPrivilegeRequirements;
   pool: Pool;
   app: string;
   worker: string;
@@ -336,25 +341,26 @@ interface Fixture {
   ): ReturnType<typeof capturePrivilegeManifest>;
 }
 
+const grants = (items: [string, string, string[]][]) =>
+  items
+    .flatMap(([grantor, grantee, privileges]) =>
+      privileges.map((privilege) => ({
+        grantor,
+        grantee: { kind: "role" as const, name: grantee },
+        privilege,
+        grantable: false,
+      })),
+    )
+    .toSorted((a, b) =>
+      JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0,
+    );
+
 function fixtureRequirements(
   admin: string,
   app: string,
   worker: string,
   owner: string,
 ): PgPrivilegeRequirements {
-  const grants = (items: [string, string, string[]][]) =>
-    items
-      .flatMap(([grantor, grantee, privileges]) =>
-        privileges.map((privilege) => ({
-          grantor,
-          grantee: { kind: "role" as const, name: grantee },
-          privilege,
-          grantable: false,
-        })),
-      )
-      .sort((a, b) =>
-        JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0,
-      );
   return {
     database: {
       identity: ["current_database"],
@@ -429,19 +435,71 @@ function fixtureRequirements(
   };
 }
 
+function expectField(
+  before: PgPrivilegeManifest,
+  after: PgPrivilegeManifest,
+  kind: string,
+  identity: readonly string[],
+  name: string,
+  oldValue: unknown,
+  newValue: unknown,
+) {
+  expect(diffPrivilegeManifests(before, after).changes).toContainEqual(
+    expect.objectContaining({
+      kind,
+      identity,
+      fields: expect.arrayContaining([{ name, before: oldValue, after: newValue }]),
+    }),
+  );
+}
+
 function expectViolation(
   manifest: PgPrivilegeManifest,
   requirements: PgPrivilegeRequirements,
   code: string,
   identity: readonly string[],
+  detail: object = {},
 ): void {
   try {
     assertPrivilegePosture(manifest, requirements);
     throw new Error("expected posture failure");
   } catch (error) {
     expect(error).toBeInstanceOf(PgPrivilegePostureError);
-    expect((error as PgPrivilegePostureError).violations).toContainEqual({ code, identity });
+    expect((error as PgPrivilegePostureError).violations).toContainEqual(
+      expect.objectContaining({ code, identity, ...detail }),
+    );
   }
+}
+
+function access(object: PgPrivilegeObject, role: string | null, privilege: string) {
+  return object.access.find(
+    (fact) =>
+      fact.privilege === privilege &&
+      (fact.principal.kind === "public" ? role === null : fact.principal.name === role),
+  );
+}
+
+function expectRolePath(
+  manifest: PgPrivilegeManifest,
+  subject: string,
+  target: string,
+  predicates: Omit<PgPrivilegeManifest["roleChecks"][number], "subject" | "target">,
+) {
+  expect(manifest.roleChecks).toContainEqual({ subject, target, ...predicates });
+}
+
+function expectMembership(
+  manifest: PgPrivilegeManifest,
+  member: string,
+  role: string,
+  options: Omit<PgPrivilegeManifest["memberships"][number], "member" | "role" | "grantor">,
+) {
+  expect(manifest.memberships).toContainEqual({
+    member,
+    role,
+    grantor: manifest.database.owner,
+    ...options,
+  });
 }
 
 // All interpolated identifiers are generated locally from hexadecimal bytes.
@@ -500,7 +558,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
         await client.query("SET LOCAL DateStyle = 'ISO, YMD'");
         await client.query("SET LOCAL IntervalStyle = postgres");
         await client.query("SET LOCAL TimeZone = 'UTC'");
-        const result = await capturePrivilegeManifest(client as unknown as PgQueryClient, {
+        const result = await capturePrivilegeManifest(client, {
           schemas: ["audit"],
           roles: reverseRoles ? [worker, app] : [app, worker],
           runtimeRole: app,
@@ -517,12 +575,24 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
         client.release();
       }
     };
-    await run({ pool: fixturePool, app, worker, owner, group, bridge, capture });
+    const current = await pool.query<{ name: string }>("SELECT CURRENT_USER AS name");
+    const requirements = fixtureRequirements(current.rows[0]!.name, app, worker, owner);
+    await run({
+      database,
+      requirements,
+      pool: fixturePool,
+      app,
+      worker,
+      owner,
+      group,
+      bridge,
+      capture,
+    });
   } finally {
     await pool?.end();
     try {
       if (createdDatabase) await admin.query(`DROP DATABASE "${database}"`);
-      for (const role of createdRoles.reverse()) await admin.query(`DROP ROLE "${role}"`);
+      for (const role of createdRoles.toReversed()) await admin.query(`DROP ROLE "${role}"`);
     } finally {
       await admin.end();
     }
@@ -531,10 +601,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
 
 describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () => {
   it("checks security definer procedure posture by signature", async () => {
-    await withFixture(async ({ pool, app, worker, owner, capture }) => {
-      const admin = (await pool.query<{ name: string }>("SELECT current_user AS name")).rows[0]!
-        .name;
-      const base = fixtureRequirements(admin, app, worker, owner);
+    await withFixture(async ({ pool, app, worker, owner, group, capture, requirements: base }) => {
       await pool.query(
         `CREATE PROCEDURE audit.do_work(integer) LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 'SELECT $1'; ALTER PROCEDURE audit.do_work(integer) OWNER TO "${owner}"; REVOKE ALL ON PROCEDURE audit.do_work(integer) FROM PUBLIC; GRANT EXECUTE ON PROCEDURE audit.do_work(integer) TO "${app}"`,
       );
@@ -554,19 +621,26 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
         "ALTER PROCEDURE audit.do_work(integer) SET search_path = pg_catalog, pg_temp",
       );
       await pool.query(`GRANT EXECUTE ON PROCEDURE audit.do_work(integer) TO "${worker}"`);
-      expectViolation(await capture(), requirements, "UNAUTHORIZED_EXECUTE", identity);
+      expectViolation(await capture(), requirements, "UNAUTHORIZED_EXECUTE", identity, {
+        kind: "ROUTINE",
+        caller: { kind: "role", name: worker },
+      });
       await pool.query(`REVOKE EXECUTE ON PROCEDURE audit.do_work(integer) FROM "${worker}"`);
+      await pool.query(`ALTER PROCEDURE audit.do_work(integer) OWNER TO "${group}"`);
+      const changed = await capture();
+      expectField(baseline, changed, "routines", identity, "owner", owner, group);
+      expectViolation(changed, requirements, "OWNER_MISMATCH", identity);
+      await pool.query(`ALTER PROCEDURE audit.do_work(integer) OWNER TO "${owner}"`);
       const restored = await capture();
-      expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
+      expect(restored).toEqual(baseline);
+      assertPrivilegePosture(restored, requirements);
     });
   });
 
   it("distinguishes inheritance, role switching and membership for a benign group", async () => {
-    await withFixture(async ({ pool, app, worker, owner, group, capture }) => {
-      const admin = (await pool.query<{ name: string }>("SELECT current_user AS name")).rows[0]!
-        .name;
+    await withFixture(async ({ pool, app, group, capture, requirements: base }) => {
       const requirements = {
-        ...fixtureRequirements(admin, app, worker, owner),
+        ...base,
         allowedMemberships: [[app, group] as const],
       };
       for (const [inherit, set] of [
@@ -577,9 +651,8 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
       ] as const) {
         await pool.query(`GRANT "${group}" TO "${app}" WITH INHERIT ${inherit}, SET ${set}`);
         const changed = await capture();
-        expect(
-          changed.roleChecks.find((x) => x.subject === app && x.target === group),
-        ).toMatchObject({ member: true, usage: inherit, set, admin: false });
+        expectRolePath(changed, app, group, { member: true, usage: inherit, set, admin: false });
+        expectMembership(changed, app, group, { inherit, set, admin: false });
         expect(() => assertPrivilegePosture(changed, requirements)).not.toThrow();
         await pool.query(`REVOKE "${group}" FROM "${app}"`);
         const restored = await capture();
@@ -589,10 +662,7 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
   });
 
   it("detects table, column and grant-option drift and restores each", async () => {
-    await withFixture(async ({ pool, app, worker, owner, capture }) => {
-      const admin = (await pool.query<{ name: string }>("SELECT current_user AS name")).rows[0]!
-        .name;
-      const requirements = fixtureRequirements(admin, app, worker, owner);
+    await withFixture(async ({ pool, app, capture, requirements }) => {
       const cases = [
         [
           `GRANT TRUNCATE ON audit.items TO "${app}"`,
@@ -638,37 +708,39 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
   });
 
   it("reports execution and path changes against the correct overload", async () => {
-    await withFixture(async ({ pool, app, worker, owner, group, capture }) => {
-      const admin = (await pool.query<{ name: string }>("SELECT current_user AS name")).rows[0]!
-        .name;
-      const baseRequirements = fixtureRequirements(admin, app, worker, owner);
-      await pool.query(
-        `CREATE FUNCTION audit.lookup(text) RETURNS text LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 'SELECT $1'; ALTER FUNCTION audit.lookup(text) OWNER TO "${owner}"; REVOKE ALL ON FUNCTION audit.lookup(text) FROM PUBLIC; GRANT EXECUTE ON FUNCTION audit.lookup(text) TO "${app}"`,
-      );
-      const requirements: PgPrivilegeRequirements = {
-        ...baseRequirements,
-        routines: [
-          ...baseRequirements.routines,
-          { ...baseRequirements.routines[0]!, identity: ["audit", "lookup", "pg_catalog.text"] },
-        ],
-      };
-      const baseline = await capture();
-      expect(() => assertPrivilegePosture(baseline, requirements)).not.toThrow();
-      const identity = ["audit", "lookup", "pg_catalog.text"];
-      await pool.query("ALTER FUNCTION audit.lookup(text) SET search_path = pg_catalog");
-      expectViolation(await capture(), requirements, "UNSAFE_SEARCH_PATH", identity);
-      await pool.query("ALTER FUNCTION audit.lookup(text) SET search_path = pg_catalog, pg_temp");
-      await pool.query(`GRANT EXECUTE ON FUNCTION audit.lookup(text) TO "${worker}"`);
-      expectViolation(await capture(), requirements, "UNAUTHORIZED_EXECUTE", identity);
-      await pool.query(`REVOKE EXECUTE ON FUNCTION audit.lookup(text) FROM "${worker}"`);
-      let restored = await capture();
-      expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
-      await pool.query(`ALTER FUNCTION audit.lookup(text) OWNER TO "${group}"`);
-      expectViolation(await capture(), requirements, "OWNER_MISMATCH", identity);
-      await pool.query(`ALTER FUNCTION audit.lookup(text) OWNER TO "${owner}"`);
-      restored = await capture();
-      expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
-    });
+    await withFixture(
+      async ({ pool, app, worker, owner, group, capture, requirements: baseRequirements }) => {
+        await pool.query(
+          `CREATE FUNCTION audit.lookup(text) RETURNS text LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 'SELECT $1'; ALTER FUNCTION audit.lookup(text) OWNER TO "${owner}"; REVOKE ALL ON FUNCTION audit.lookup(text) FROM PUBLIC; GRANT EXECUTE ON FUNCTION audit.lookup(text) TO "${app}"`,
+        );
+        const requirements: PgPrivilegeRequirements = {
+          ...baseRequirements,
+          routines: [
+            ...baseRequirements.routines,
+            { ...baseRequirements.routines[0]!, identity: ["audit", "lookup", "pg_catalog.text"] },
+          ],
+        };
+        const baseline = await capture();
+        expect(() => assertPrivilegePosture(baseline, requirements)).not.toThrow();
+        const identity = ["audit", "lookup", "pg_catalog.text"];
+        await pool.query("ALTER FUNCTION audit.lookup(text) SET search_path = pg_catalog");
+        expectViolation(await capture(), requirements, "UNSAFE_SEARCH_PATH", identity);
+        await pool.query("ALTER FUNCTION audit.lookup(text) SET search_path = pg_catalog, pg_temp");
+        await pool.query(`GRANT EXECUTE ON FUNCTION audit.lookup(text) TO "${worker}"`);
+        expectViolation(await capture(), requirements, "UNAUTHORIZED_EXECUTE", identity, {
+          kind: "ROUTINE",
+          caller: { kind: "role", name: worker },
+        });
+        await pool.query(`REVOKE EXECUTE ON FUNCTION audit.lookup(text) FROM "${worker}"`);
+        let restored = await capture();
+        expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
+        await pool.query(`ALTER FUNCTION audit.lookup(text) OWNER TO "${group}"`);
+        expectViolation(await capture(), requirements, "OWNER_MISMATCH", identity);
+        await pool.query(`ALTER FUNCTION audit.lookup(text) OWNER TO "${owner}"`);
+        restored = await capture();
+        expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
+      },
+    );
   });
 
   it("records the built-in public database TEMPORARY default, revocation and regrant", async () => {
@@ -698,7 +770,9 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
             (x) => x.grantee.kind === "public" && x.privilege === "TEMPORARY",
           ),
         ).toBe(false);
-        expect(JSON.stringify(diffPrivilegeManifests(initial, revoked))).toContain("TEMPORARY");
+        expectField(initial, revoked, "database", ["current_database"], "aclDefault", true, false);
+        expect(access(initial.database, null, "TEMPORARY")?.allowed).toBe(true);
+        expect(access(revoked.database, null, "TEMPORARY")?.allowed).toBe(false);
         await other.query(`GRANT TEMPORARY ON DATABASE "${database}" TO PUBLIC`);
         const restored = await capture(undefined, other);
         expect(restored.database.acl).toContainEqual(
@@ -715,20 +789,50 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
     });
   });
 
-  it("records an empty ACL and restores the exact table grants", async () => {
-    await withFixture(async ({ pool, app, worker, owner, capture }) => {
-      const admin = (await pool.query<{ name: string }>("SELECT current_user AS name")).rows[0]!
-        .name;
-      const requirements = fixtureRequirements(admin, app, worker, owner);
+  it("denies database TEMPORARY and CREATE independently for direct and inherited grants", async () => {
+    await withFixture(async ({ pool, database, app, group, capture, requirements: base }) => {
+      await pool.query(`GRANT "${group}" TO "${app}" WITH INHERIT TRUE, SET FALSE`);
+      const requirements = { ...base, allowedMemberships: [[app, group] as const] };
       const baseline = await capture();
-      await pool.query(`REVOKE ALL ON audit.items FROM "${app}", "${admin}"`);
+      assertPrivilegePosture(baseline, requirements);
+      for (const privilege of ["TEMPORARY", "CREATE"]) {
+        expect(access(baseline.database, app, privilege)?.allowed).toBe(false);
+        for (const grantee of [app, group]) {
+          await pool.query(`GRANT ${privilege} ON DATABASE "${database}" TO "${grantee}"`);
+          const changed = await capture();
+          const acl = [
+            ...baseline.database.acl,
+            ...grants([[base.database.owner, grantee, [privilege]]]),
+          ];
+          expect(changed.database.acl).toHaveLength(acl.length);
+          expect(changed.database.acl).toEqual(expect.arrayContaining(acl));
+          expect(access(changed.database, app, privilege)?.allowed).toBe(true);
+          expectViolation(
+            changed,
+            { ...requirements, database: { ...base.database, acl } },
+            "DATABASE_PRIVILEGE",
+            [app, privilege],
+          );
+          await pool.query(`REVOKE ${privilege} ON DATABASE "${database}" FROM "${grantee}"`);
+          const restored = await capture();
+          expect(restored).toEqual(baseline);
+          assertPrivilegePosture(restored, requirements);
+        }
+      }
+    });
+  });
+
+  it("records an empty ACL and restores the exact table grants", async () => {
+    await withFixture(async ({ pool, app, capture, requirements }) => {
+      const baseline = await capture();
+      await pool.query(`REVOKE ALL ON audit.items FROM "${app}", CURRENT_USER`);
       const empty = await capture();
       const relation = empty.relations.find((x) => x.identity.join(".") === "audit.items")!;
       expect(relation.aclDefault).toBe(false);
       expect(relation.acl).toEqual([]);
       expectViolation(empty, requirements, "ACL_MISMATCH", ["audit", "items"]);
       await pool.query(
-        `GRANT ALL ON audit.items TO "${admin}"; GRANT SELECT ON audit.items TO "${app}"`,
+        `GRANT ALL ON audit.items TO CURRENT_USER; GRANT SELECT ON audit.items TO "${app}"`,
       );
       const restored = await capture();
       expect(formatPrivilegeManifest(restored)).toBe(formatPrivilegeManifest(baseline));
@@ -736,67 +840,79 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
     });
   });
 
-  it("checks a SET switch followed by inherited table access", async () => {
-    await withFixture(async ({ pool, app, worker, owner, bridge, group, capture }) => {
-      const admin = (await pool.query<{ name: string }>("SELECT current_user AS name")).rows[0]!
-        .name;
-      const requirements = fixtureRequirements(admin, app, worker, owner);
-      await pool.query(
-        `GRANT "${bridge}" TO "${app}" WITH INHERIT FALSE, SET TRUE; GRANT "${group}" TO "${bridge}" WITH INHERIT TRUE, SET FALSE; GRANT UPDATE ON audit.items TO "${group}"`,
-      );
-      const changed = await capture();
-      expect(
-        changed.roleChecks.find((x) => x.subject === app && x.target === bridge),
-      ).toMatchObject({ member: true, usage: false, set: true });
-      expect(changed.roleChecks.find((x) => x.subject === app && x.target === group)).toMatchObject(
-        { member: true, usage: false, set: false },
-      );
-      expect(
-        changed.roleChecks.find((x) => x.subject === bridge && x.target === group),
-      ).toMatchObject({ member: true, usage: true, set: false });
-      const relation = changed.relations.find((x) => x.identity.join(".") === "audit.items")!;
-      expect(
-        relation.access.find(
-          (x) =>
-            x.principal.kind === "role" && x.principal.name === bridge && x.privilege === "UPDATE",
-        )?.allowed,
-      ).toBe(true);
-      expectViolation(changed, requirements, "ACL_MISMATCH", ["audit", "items"]);
-      await pool.query(
-        `REVOKE UPDATE ON audit.items FROM "${group}"; REVOKE "${group}" FROM "${bridge}"; REVOKE "${bridge}" FROM "${app}"`,
-      );
-      const restored = await capture();
-      expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
-    });
+  it("denies inherited database creation after a role switch", async () => {
+    await withFixture(
+      async ({ pool, database, app, bridge, group, capture, requirements: base }) => {
+        await pool.query(`
+        GRANT "${bridge}" TO "${app}" WITH INHERIT FALSE, SET TRUE;
+        GRANT "${group}" TO "${bridge}" WITH INHERIT TRUE, SET FALSE;
+      `);
+        const requirements: PgPrivilegeRequirements = {
+          ...base,
+          allowedMemberships: [
+            [app, bridge],
+            [bridge, group],
+          ],
+        };
+        const baseline = await capture();
+        assertPrivilegePosture(baseline, requirements);
+        expectRolePath(baseline, app, bridge, {
+          member: true,
+          usage: false,
+          set: true,
+          admin: false,
+        });
+        expectRolePath(baseline, app, group, {
+          member: true,
+          usage: false,
+          set: false,
+          admin: false,
+        });
+        expectRolePath(baseline, bridge, group, {
+          member: true,
+          usage: true,
+          set: false,
+          admin: false,
+        });
+        expectMembership(baseline, app, bridge, { inherit: false, set: true, admin: false });
+        expectMembership(baseline, bridge, group, { inherit: true, set: false, admin: false });
+        await pool.query(`GRANT CREATE ON DATABASE "${database}" TO "${group}"`);
+        const changed = await capture();
+        expect(access(changed.database, app, "CREATE")?.allowed).toBe(false);
+        expect(access(changed.database, bridge, "CREATE")?.allowed).toBe(true);
+        const acl = [...base.database.acl, ...grants([[base.database.owner, group, ["CREATE"]]])];
+        expectViolation(
+          changed,
+          { ...requirements, database: { ...base.database, acl } },
+          "DATABASE_PRIVILEGE",
+          [bridge, "CREATE"],
+        );
+        await pool.query(`REVOKE CREATE ON DATABASE "${database}" FROM "${group}"`);
+        expect(await capture()).toEqual(baseline);
+      },
+    );
   });
 
   it("matches lowercase public privilege overloads for database, table and function", async () => {
-    await withFixture(async ({ pool, capture }) => {
-      const database = await pool.query<{ name: string }>("SELECT current_database() AS name");
+    await withFixture(async ({ pool, database, capture }) => {
       await pool.query(
-        `GRANT CREATE ON DATABASE "${database.rows[0]!.name}" TO PUBLIC; GRANT SELECT ON audit.items TO PUBLIC; GRANT EXECUTE ON FUNCTION audit.lookup(integer) TO PUBLIC`,
+        `GRANT CREATE ON DATABASE "${database}" TO PUBLIC; GRANT SELECT ON audit.items TO PUBLIC; GRANT EXECUTE ON FUNCTION audit.lookup(integer) TO PUBLIC`,
       );
       const snapshot = await capture();
       const checks = await pool.query<{ database: boolean; relation: boolean; routine: boolean }>(
         "SELECT pg_catalog.has_database_privilege('public'::name, current_database(), 'CREATE') AS database, pg_catalog.has_table_privilege('public'::name, 'audit.items', 'SELECT') AS relation, pg_catalog.has_function_privilege('public'::name, 'audit.lookup(integer)', 'EXECUTE') AS routine",
       );
-      const publicAccess = (access: PgPrivilegeManifest["database"]["access"], privilege: string) =>
-        access.find((x) => x.principal.kind === "public" && x.privilege === privilege)?.allowed;
-      expect(publicAccess(snapshot.database.access, "CREATE")).toBe(checks.rows[0]?.database);
-      expect(
-        publicAccess(snapshot.relations.find((x) => x.identity[1] === "items")!.access, "SELECT"),
-      ).toBe(checks.rows[0]?.relation);
-      expect(
-        publicAccess(snapshot.routines.find((x) => x.identity[1] === "lookup")!.access, "EXECUTE"),
-      ).toBe(checks.rows[0]?.routine);
+      expect(access(snapshot.database, null, "CREATE")?.allowed).toBe(checks.rows[0]?.database);
+      expect(access(snapshot.relations[0]!, null, "SELECT")?.allowed).toBe(
+        checks.rows[0]?.relation,
+      );
+      expect(access(snapshot.routines[0]!, null, "EXECUTE")?.allowed).toBe(checks.rows[0]?.routine);
       expect(checks.rows[0]).toEqual({ database: true, relation: true, routine: true });
     });
   });
 
   it("detects each RLS control independently and clears the violation on restoration", async () => {
-    await withFixture(async ({ pool, app, worker, owner, capture }) => {
-      const admin = await pool.query<{ name: string }>("SELECT current_user AS name");
-      const requirements = fixtureRequirements(admin.rows[0]!.name, app, worker, owner);
+    await withFixture(async ({ pool, app, capture, requirements }) => {
       for (const [change, restore, code] of [
         [
           "ALTER TABLE audit.items DISABLE ROW LEVEL SECURITY",
@@ -824,7 +940,7 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
   });
 
   it("enforces parent and direct partition-child RLS separately", async () => {
-    await withFixture(async ({ pool, app, capture }) => {
+    await withFixture(async ({ pool, app, capture, requirements: base }) => {
       await pool.query(`
         CREATE TABLE audit.parent (id integer) PARTITION BY RANGE (id);
         CREATE TABLE audit.child PARTITION OF audit.parent FOR VALUES FROM (0) TO (10);
@@ -835,6 +951,27 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
         CREATE POLICY child_policy ON audit.child TO "${app}" USING (id = 2);
         GRANT SELECT ON audit.parent, audit.child TO "${app}";
       `);
+      const table = base.relations[0]!;
+      const requirements: PgPrivilegeRequirements = {
+        ...base,
+        relations: [
+          ...base.relations,
+          ...["parent", "child"].map((name) => ({
+            ...table,
+            identity: ["audit", name],
+            columns: [{ name: "id", acl: [] }],
+          })),
+        ],
+        policies: [
+          ...base.policies,
+          ...["parent", "child"].map((name, index) => ({
+            ...base.policies[0]!,
+            identity: ["audit", name, name + "_policy"],
+            using: `(id = ${index + 1})`,
+            check: null,
+          })),
+        ],
+      };
       const snapshot = await capture();
       expect(
         snapshot.relations.find((x) => x.identity.join(".") === "audit.child")?.partition,
@@ -850,6 +987,47 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
         await client.query("ROLLBACK");
       } finally {
         client.release();
+      }
+      assertPrivilegePosture(snapshot, requirements);
+      for (const [name, expectedId] of [
+        ["parent", 1],
+        ["child", 2],
+      ] as const) {
+        const tableName = `audit.${name}`;
+        const identity = ["audit", name];
+        for (const [change, restore, code, field] of [
+          [
+            `ALTER TABLE ${tableName} DISABLE ROW LEVEL SECURITY`,
+            `ALTER TABLE ${tableName} ENABLE ROW LEVEL SECURITY`,
+            "RLS_DISABLED",
+            "rowSecurity",
+          ],
+          [
+            `ALTER TABLE ${tableName} NO FORCE ROW LEVEL SECURITY`,
+            `ALTER TABLE ${tableName} FORCE ROW LEVEL SECURITY`,
+            "RLS_NOT_FORCED",
+            "forceRowSecurity",
+          ],
+          [
+            `DROP POLICY ${name}_policy ON ${tableName}`,
+            `CREATE POLICY ${name}_policy ON ${tableName} TO "${app}" USING (id = ${expectedId})`,
+            "MISSING_POLICY",
+            null,
+          ],
+        ] as const) {
+          await pool.query(change);
+          const changed = await capture();
+          if (field) expectField(snapshot, changed, "relations", identity, field, true, false);
+          else
+            expect(diffPrivilegeManifests(snapshot, changed).removals).toMatchObject([
+              { kind: "policies", identity: [...identity, name + "_policy"] },
+            ]);
+          expectViolation(changed, requirements, code, identity);
+          await pool.query(restore);
+          const restored = await capture();
+          expect(restored).toEqual(snapshot);
+          assertPrivilegePosture(restored, requirements);
+        }
       }
     });
   });
@@ -903,27 +1081,71 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
     });
   });
 
-  it("rejects privileged role paths with independent MEMBER and SET results", async () => {
-    await withFixture(async ({ pool, app, worker, owner, bridge, group, capture }) => {
-      const admin = await pool.query<{ name: string }>("SELECT current_user AS name");
-      const requirements = fixtureRequirements(admin.rows[0]!.name, app, worker, owner);
-      for (const attribute of ["SUPERUSER", "BYPASSRLS"]) {
-        await pool.query(
-          `ALTER ROLE "${group}" ${attribute}; GRANT "${bridge}" TO "${app}" WITH INHERIT FALSE, SET TRUE; GRANT "${group}" TO "${bridge}" WITH INHERIT TRUE, SET FALSE`,
-        );
-        let changed = await capture();
+  it("distinguishes prohibited privileged membership from a two-hop role switch", async () => {
+    await withFixture(async ({ pool, app, bridge, group, capture, requirements: base }) => {
+      await pool.query(`
+        GRANT "${bridge}" TO "${app}" WITH INHERIT FALSE, SET TRUE;
+        GRANT "${group}" TO "${bridge}" WITH INHERIT TRUE, SET FALSE;
+      `);
+      const requirements: PgPrivilegeRequirements = {
+        ...base,
+        allowedMemberships: [
+          [app, bridge],
+          [bridge, group],
+        ],
+      };
+      const baseline = await capture();
+      assertPrivilegePosture(baseline, requirements);
+      for (const [attribute, field] of [
+        ["SUPERUSER", "superuser"],
+        ["BYPASSRLS", "bypassRls"],
+      ] as const) {
+        await pool.query(`ALTER ROLE "${group}" ${attribute}`);
+        const changed = await capture();
+        expectField(baseline, changed, "roles", [group], field, false, true);
         expectViolation(changed, requirements, "PROHIBITED_MEMBERSHIP", [app, group]);
-        const checks = changed.roleChecks.find((x) => x.subject === app && x.target === group);
-        expect(checks).toMatchObject({ member: true, usage: false, set: false });
+        expectRolePath(changed, app, group, {
+          member: true,
+          usage: false,
+          set: false,
+          admin: false,
+        });
+        expectRolePath(changed, bridge, group, {
+          member: true,
+          usage: true,
+          set: false,
+          admin: false,
+        });
+        expectMembership(changed, app, bridge, { inherit: false, set: true, admin: false });
+        expectMembership(changed, bridge, group, { inherit: true, set: false, admin: false });
         await pool.query(`GRANT "${group}" TO "${bridge}" WITH INHERIT TRUE, SET TRUE`);
-        changed = await capture();
-        expectViolation(changed, requirements, "PRIVILEGED_SET_ROLE", [app, group]);
-        expect(changed.roleChecks.find((x) => x.subject === app && x.target === group)?.set).toBe(
+        const switchable = await capture();
+        expectField(
+          changed,
+          switchable,
+          "memberships",
+          [bridge, group, base.database.owner],
+          "set",
+          false,
           true,
         );
-        await pool.query(
-          `REVOKE "${group}" FROM "${bridge}"; REVOKE "${bridge}" FROM "${app}"; ALTER ROLE "${group}" NO${attribute}`,
-        );
+        expectViolation(switchable, requirements, "PRIVILEGED_SET_ROLE", [app, group]);
+        expectRolePath(switchable, app, group, {
+          member: true,
+          usage: false,
+          set: true,
+          admin: false,
+        });
+        expectRolePath(switchable, bridge, group, {
+          member: true,
+          usage: true,
+          set: true,
+          admin: false,
+        });
+        expectMembership(switchable, bridge, group, { inherit: true, set: true, admin: false });
+        await pool.query(`GRANT "${group}" TO "${bridge}" WITH SET FALSE`);
+        expect(await capture()).toEqual(changed);
+        await pool.query(`ALTER ROLE "${group}" NO${attribute}`);
         const restored = await capture();
         expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
       }
@@ -931,24 +1153,49 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
   });
 
   it("rejects delegation even when the membership itself is approved", async () => {
-    await withFixture(async ({ pool, app, worker, owner, group, capture }) => {
-      const admin = await pool.query<{ name: string }>("SELECT current_user AS name");
+    await withFixture(async ({ pool, app, group, capture, requirements: base }) => {
       const requirements = {
-        ...fixtureRequirements(admin.rows[0]!.name, app, worker, owner),
+        ...base,
         allowedMemberships: [[app, group] as const],
       };
-      await pool.query(`GRANT "${group}" TO "${app}" WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`);
-      expectViolation(await capture(), requirements, "MEMBERSHIP_ADMIN", [app, group]);
+      await pool.query(`GRANT "${group}" TO "${app}" WITH ADMIN FALSE, INHERIT FALSE, SET FALSE`);
+      const baseline = await capture();
+      assertPrivilegePosture(baseline, requirements);
+      await pool.query(`GRANT "${group}" TO "${app}" WITH ADMIN TRUE`);
+      const delegated = await capture();
+      expectField(
+        baseline,
+        delegated,
+        "memberships",
+        [app, group, base.database.owner],
+        "admin",
+        false,
+        true,
+      );
+      expectRolePath(delegated, app, group, {
+        member: true,
+        usage: false,
+        set: false,
+        admin: true,
+      });
+      expectMembership(delegated, app, group, { inherit: false, set: false, admin: true });
+      expectViolation(delegated, requirements, "MEMBERSHIP_ADMIN", [app, group]);
       await pool.query(`REVOKE ADMIN OPTION FOR "${group}" FROM "${app}"`);
       const restored = await capture();
+      expect(restored).toEqual(baseline);
+      expectRolePath(restored, app, group, {
+        member: true,
+        usage: false,
+        set: false,
+        admin: false,
+      });
+      expectMembership(restored, app, group, { inherit: false, set: false, admin: false });
       expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
     });
   });
 
   it("reports out-of-scope partition children and clears coverage after removal", async () => {
-    await withFixture(async ({ pool, app, worker, owner, capture }) => {
-      const admin = await pool.query<{ name: string }>("SELECT current_user AS name");
-      const requirements = fixtureRequirements(admin.rows[0]!.name, app, worker, owner);
+    await withFixture(async ({ pool, capture, requirements }) => {
       await pool.query(
         "CREATE SCHEMA outside_audit; CREATE TABLE audit.parent (id integer) PARTITION BY RANGE (id); CREATE TABLE outside_audit.child PARTITION OF audit.parent FOR VALUES FROM (0) TO (10)",
       );
@@ -976,9 +1223,7 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
   });
 
   it("rejects unsafe definer paths and execution grants, then clears each violation", async () => {
-    await withFixture(async ({ pool, app, worker, owner, capture }) => {
-      const admin = await pool.query<{ name: string }>("SELECT current_user AS name");
-      const requirements = fixtureRequirements(admin.rows[0]!.name, app, worker, owner);
+    await withFixture(async ({ pool, app, worker, capture, requirements }) => {
       const baseline = await capture();
       const identity = ["audit", "lookup", "pg_catalog.int4"];
       expect(() => assertPrivilegePosture(baseline, requirements)).not.toThrow();
@@ -1004,7 +1249,10 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
       );
       for (const grantee of ["PUBLIC", `"${worker}"`]) {
         await pool.query(`GRANT EXECUTE ON FUNCTION audit.lookup(integer) TO ${grantee}`);
-        expectViolation(await capture(), requirements, "UNAUTHORIZED_EXECUTE", identity);
+        expectViolation(await capture(), requirements, "UNAUTHORIZED_EXECUTE", identity, {
+          kind: "ROUTINE",
+          caller: grantee === "PUBLIC" ? { kind: "public" } : { kind: "role", name: worker },
+        });
         await pool.query(`REVOKE EXECUTE ON FUNCTION audit.lookup(integer) FROM ${grantee}`);
         const restored = await capture();
         expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
@@ -1022,10 +1270,8 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
   });
 
   it("rejects subject attributes and worker membership, then clears each violation", async () => {
-    await withFixture(async ({ pool, app, worker, owner, bridge, capture }) => {
+    await withFixture(async ({ pool, app, worker, bridge, capture, requirements }) => {
       const baseline = await capture();
-      const current = await pool.query<{ name: string }>("SELECT current_user AS name");
-      const requirements = fixtureRequirements(current.rows[0]!.name, app, worker, owner);
       expect(() => assertPrivilegePosture(baseline, requirements)).not.toThrow();
       for (const [attribute, code] of [
         ["SUPERUSER", "SUPERUSER"],
@@ -1039,34 +1285,85 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
           expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
         }
       }
-      await pool.query(
-        `GRANT "${bridge}" TO "${app}" WITH INHERIT FALSE, SET FALSE; GRANT "${worker}" TO "${bridge}" WITH INHERIT FALSE, SET FALSE`,
+      await pool.query(`GRANT "${bridge}" TO "${app}" WITH INHERIT FALSE, SET FALSE`);
+      const approved: PgPrivilegeRequirements = {
+        ...requirements,
+        allowedMemberships: [
+          [app, bridge],
+          [bridge, worker],
+        ],
+      };
+      const indirect = await capture();
+      assertPrivilegePosture(indirect, approved);
+      await pool.query(`GRANT "${worker}" TO "${bridge}" WITH INHERIT FALSE, SET FALSE`);
+      const linked = await capture();
+      expectRolePath(linked, app, worker, { member: true, usage: false, set: false, admin: false });
+      expectMembership(linked, app, bridge, { inherit: false, set: false, admin: false });
+      expectMembership(linked, bridge, worker, { inherit: false, set: false, admin: false });
+      const predicates = await pool.query<{ member: boolean; usage: boolean; can_set: boolean }>(
+        "SELECT pg_catalog.pg_has_role($1, $2, 'MEMBER') AS member, pg_catalog.pg_has_role($1, $2, 'USAGE') AS usage, pg_catalog.pg_has_role($1, $2, 'SET') AS can_set",
+        [app, worker],
       );
-      expectViolation(await capture(), requirements, "WORKER_MEMBERSHIP", [app, worker]);
+      expect(predicates.rows[0]).toEqual({ member: true, usage: false, can_set: false });
+      expect(diffPrivilegeManifests(indirect, linked).additions).toContainEqual(
+        expect.objectContaining({
+          kind: "memberships",
+          identity: [bridge, worker, baseline.database.owner],
+        }),
+      );
+      expectViolation(linked, approved, "WORKER_MEMBERSHIP", [app, worker]);
       await pool.query(`REVOKE "${worker}" FROM "${bridge}"; REVOKE "${bridge}" FROM "${app}"`);
       const restored = await capture();
+      expectRolePath(restored, app, worker, {
+        member: false,
+        usage: false,
+        set: false,
+        admin: false,
+      });
       expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
     });
   });
 
-  it("captures a stable snapshot and detects direct grants even when access is inherited", async () => {
-    await withFixture(async ({ pool, app, group, capture }) => {
+  it("reports only the direct SELECT revocation while inherited SELECT remains effective", async () => {
+    await withFixture(async ({ pool, app, group, capture, requirements: base }) => {
+      const grantor = base.database.owner;
+      const table = base.relations[0]!;
+      const groupGrant = grants([[grantor, group, ["SELECT"]]]);
+      const requirements: PgPrivilegeRequirements = {
+        ...base,
+        allowedMemberships: [[app, group]],
+        relations: [{ ...table, acl: [...table.acl, ...groupGrant] }],
+      };
       await pool.query(`GRANT "${group}" TO "${app}" WITH INHERIT TRUE, SET FALSE`);
       await pool.query(`GRANT SELECT ON audit.items TO "${group}"`);
       const before = await capture();
+      assertPrivilegePosture(before, requirements);
       expect(formatPrivilegeManifest(await capture())).toBe(formatPrivilegeManifest(before));
-      expect(diffPrivilegeManifests(before, before)).toEqual(
-        diffPrivilegeManifests(before, await capture()),
-      );
       await pool.query(`REVOKE SELECT ON audit.items FROM "${app}"`);
       const after = await capture();
-      expect(formatPrivilegeManifest(after)).not.toBe(formatPrivilegeManifest(before));
-      expect(JSON.stringify(diffPrivilegeManifests(before, after))).toContain("items");
-      const effective = await pool.query<{ allowed: boolean }>(
-        "SELECT pg_catalog.has_table_privilege($1, 'audit.items', 'SELECT') AS allowed",
-        [app],
+      const original = before.relations[0]!;
+      const direct = grants([[grantor, app, ["SELECT"]]])[0]!;
+      expect(original.acl).toContainEqual(direct);
+      const remaining = original.acl.filter(
+        (x) => x.grantee.kind !== "role" || x.grantee.name !== app,
       );
-      expect(effective.rows[0]?.allowed).toBe(true);
+      const diff = diffPrivilegeManifests(before, after);
+      expect(diff.changes).toMatchObject([
+        {
+          kind: "relations",
+          identity: table.identity,
+          fields: [{ name: "acl", before: original.acl, after: remaining }],
+        },
+      ]);
+      expect(access(original, app, "SELECT")?.allowed).toBe(true);
+      expect(access(after.relations[0]!, app, "SELECT")?.allowed).toBe(true);
+      expectViolation(after, requirements, "ACL_MISMATCH", table.identity, {
+        kind: "RELATION",
+        direction: "missing",
+        grant: direct,
+      });
+      await pool.query(`GRANT SELECT ON audit.items TO "${app}"`);
+      expect(await capture()).toEqual(before);
     });
   });
 
@@ -1086,12 +1383,42 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
         ALTER POLICY tenant ON audit.items USING (label = 'a  b');
       `);
       const after = await capture();
-      const encoded = formatPrivilegeManifest(after);
-      expect(encoded).toContain("part_child");
-      expect(encoded).toContain("parent_policy");
-      expect(encoded).toContain("a  b");
-      expect(encoded).toContain('"public"');
-      expect(JSON.stringify(diffPrivilegeManifests(before, after))).toContain("items");
+      expect(after.policies).toContainEqual({
+        identity: ["audit", "parts", "parent_policy"],
+        command: "*",
+        permissive: true,
+        roles: [{ kind: "public" }],
+        using: "true",
+        check: null,
+      });
+      expect(after.policies).toContainEqual({
+        identity: ["audit", "part_child", "child_policy"],
+        command: "*",
+        permissive: true,
+        roles: [{ kind: "role", name: app }],
+        using: "true",
+        check: null,
+      });
+      const label = after.relations
+        .find((x) => x.identity[1] === "items")!
+        .columns.find((x) => x.name === "label")!;
+      expect(label.acl).toEqual([
+        {
+          grantor: before.database.owner,
+          grantee: { kind: "public" },
+          privilege: "UPDATE",
+          grantable: false,
+        },
+      ]);
+      expectField(
+        before,
+        after,
+        "policies",
+        ["audit", "items", "tenant"],
+        "using",
+        "true",
+        "(label = 'a  b'::text)",
+      );
     });
   });
 
@@ -1102,75 +1429,189 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
       await pool.query(
         `SELECT nextval('audit.counter'); ALTER DEFAULT PRIVILEGES IN SCHEMA audit GRANT SELECT ON TABLES TO "${app}"`,
       );
-      expect(formatPrivilegeManifest(await capture())).toBe(formatPrivilegeManifest(before));
+      expect(diffPrivilegeManifests(before, await capture())).toEqual({
+        additions: [],
+        removals: [],
+        changes: [],
+        scopeChanged: false,
+      });
     });
   });
 
-  it("captures the default public database grant and explicit revocation or regrant", async () => {
-    await withFixture(async ({ pool, capture }) => {
+  it("rejects an explicit PUBLIC database grant even when approved in the ACL", async () => {
+    await withFixture(async ({ pool, database, capture, requirements }) => {
       const revoked = await capture();
-      const database = await pool.query<{ name: string }>("SELECT current_database() AS name");
-      await pool.query(`GRANT TEMPORARY ON DATABASE "${database.rows[0]?.name}" TO PUBLIC`);
+      assertPrivilegePosture(revoked, requirements);
+      await pool.query(`GRANT TEMPORARY ON DATABASE "${database}" TO PUBLIC`);
       const granted = await capture();
-      expect(JSON.stringify(diffPrivilegeManifests(revoked, granted))).toContain("TEMPORARY");
-      const result = await pool.query<{ allowed: boolean }>(
-        "SELECT pg_catalog.has_database_privilege('public'::name, current_database(), 'TEMPORARY') AS allowed",
+      const acl = [
+        ...requirements.database.acl,
+        {
+          grantor: requirements.database.owner,
+          grantee: { kind: "public" as const },
+          privilege: "TEMPORARY",
+          grantable: false,
+        },
+      ];
+      expect(access(granted.database, null, "TEMPORARY")?.allowed).toBe(true);
+      expectViolation(
+        granted,
+        { ...requirements, database: { ...requirements.database, acl } },
+        "DATABASE_PRIVILEGE",
+        ["PUBLIC", "TEMPORARY"],
       );
-      expect(result.rows[0]?.allowed).toBe(true);
+      await pool.query(`REVOKE TEMPORARY ON DATABASE "${database}" FROM PUBLIC`);
+      expect(await capture()).toEqual(revoked);
     });
   });
 
-  it("distinguishes overloads and procedure changes, path changes, and public execute", async () => {
-    await withFixture(async ({ pool, capture }) => {
-      await pool.query(`
-        CREATE FUNCTION audit.lookup(text) RETURNS text LANGUAGE sql SECURITY DEFINER
-          SET search_path = pg_catalog, pg_temp AS 'SELECT $1';
-        CREATE PROCEDURE audit.do_work(integer) LANGUAGE sql SECURITY DEFINER
-          SET search_path = pg_catalog, pg_temp AS 'SELECT $1';
-      `);
-      const before = await capture();
-      const serialized = formatPrivilegeManifest(before);
-      expect(serialized).toContain("do_work");
-      expect(serialized).toContain("lookup");
-      expect(serialized).toContain("int4");
-      expect(serialized).toContain("text");
-      const privilege = await pool.query<{ allowed: boolean }>(
-        "SELECT pg_catalog.has_function_privilege('public'::name, 'audit.lookup(text)', 'EXECUTE') AS allowed",
-      );
-      expect(privilege.rows[0]?.allowed).toBe(true);
-      await pool.query("ALTER FUNCTION audit.lookup(text) SET search_path = pg_catalog");
-      const after = await capture();
-      expect(JSON.stringify(diffPrivilegeManifests(before, after))).toContain("lookup");
-      expect(formatPrivilegeManifest(after)).not.toBe(serialized);
+  it("tracks default, revoked and explicit PUBLIC EXECUTE on the text overload", async () => {
+    await withFixture(async ({ pool, app, requirements, capture }) => {
+      const identity = ["audit", "lookup", "pg_catalog.text"];
+      const grant = {
+        grantor: requirements.database.owner,
+        grantee: { kind: "public" },
+        privilege: "EXECUTE",
+        grantable: false,
+      };
+      await pool.query(`CREATE FUNCTION audit.lookup(text) RETURNS text LANGUAGE sql SECURITY DEFINER
+        SET search_path = pg_catalog, pg_temp AS 'SELECT $1'`);
+      for (const [sql, aclDefault, allowed] of [
+        [null, true, true],
+        ["REVOKE EXECUTE ON FUNCTION audit.lookup(text) FROM PUBLIC", false, false],
+        ["GRANT EXECUTE ON FUNCTION audit.lookup(text) TO PUBLIC", false, true],
+      ] as const) {
+        if (sql) await pool.query(sql);
+        const snapshot = await capture();
+        const routine = snapshot.routines.find((x) => x.identity[2] === "pg_catalog.text")!;
+        expect(routine).toMatchObject({ identity, aclDefault });
+        expect(routine.acl.filter((x) => x.grantee.kind === "public")).toEqual(
+          allowed ? [grant] : [],
+        );
+        expect(access(routine, null, "EXECUTE")?.allowed).toBe(allowed);
+        expect(access(routine, app, "EXECUTE")?.allowed).toBe(allowed);
+        const privilege = await pool.query<{ allowed: boolean }>(
+          "SELECT pg_catalog.has_function_privilege('public'::name, 'audit.lookup(text)', 'EXECUTE') AS allowed",
+        );
+        expect(privilege.rows[0]?.allowed).toBe(allowed);
+      }
     });
   });
 
-  it("detects role membership and grant-option changes", async () => {
-    await withFixture(async ({ pool, app, worker, group, bridge, capture }) => {
-      const initial = await capture();
+  it("identifies an inherited, unapproved caller of a zero-input function and tracks invoker conversion", async () => {
+    await withFixture(async ({ pool, worker, group, owner, capture, requirements: base }) => {
       await pool.query(`
-        GRANT "${bridge}" TO "${app}" WITH INHERIT FALSE, SET FALSE;
-        GRANT "${worker}" TO "${bridge}" WITH INHERIT FALSE, SET FALSE;
-        GRANT SELECT ON audit.items TO "${group}" WITH GRANT OPTION;
+        CREATE FUNCTION audit.lookup() RETURNS integer LANGUAGE sql SECURITY DEFINER
+          SET search_path = pg_catalog, pg_temp AS 'SELECT 1';
+        ALTER FUNCTION audit.lookup() OWNER TO "${owner}";
+        REVOKE EXECUTE ON FUNCTION audit.lookup() FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION audit.lookup() TO "${group}";
+        GRANT "${group}" TO "${worker}" WITH INHERIT FALSE, SET FALSE;
       `);
+      const identity = ["audit", "lookup"];
+      const requirements: PgPrivilegeRequirements = {
+        ...base,
+        allowedMemberships: [[worker, group]],
+        routines: [
+          ...base.routines,
+          {
+            identity,
+            owner,
+            acl: grants([
+              [owner, owner, ["EXECUTE"]],
+              [owner, group, ["EXECUTE"]],
+            ]),
+            callers: [owner, group],
+            grantOptionCallers: [owner],
+          },
+        ],
+      };
+      const baseline = await capture();
+      assertPrivilegePosture(baseline, requirements);
+      await pool.query(`GRANT "${group}" TO "${worker}" WITH INHERIT TRUE`);
       const changed = await capture();
-      expect(JSON.stringify(diffPrivilegeManifests(initial, changed))).toContain(bridge);
-      const predicates = await pool.query<{ member: boolean; usage: boolean; can_set: boolean }>(
-        "SELECT pg_catalog.pg_has_role($1, $2, 'MEMBER') AS member, pg_catalog.pg_has_role($1, $2, 'USAGE') AS usage, pg_catalog.pg_has_role($1, $2, 'SET') AS can_set",
-        [app, worker],
+      expectField(
+        baseline,
+        changed,
+        "memberships",
+        [worker, group, base.database.owner],
+        "inherit",
+        false,
+        true,
       );
-      expect(predicates.rows[0]).toEqual({ member: true, usage: false, can_set: false });
+      expectRolePath(changed, worker, group, {
+        member: true,
+        usage: true,
+        set: false,
+        admin: false,
+      });
+      expectViolation(changed, requirements, "UNAUTHORIZED_EXECUTE", identity, {
+        kind: "ROUTINE",
+        caller: { kind: "role", name: worker },
+      });
+      await pool.query(`GRANT "${group}" TO "${worker}" WITH INHERIT FALSE`);
+      const restored = await capture();
+      expect(restored).toEqual(baseline);
+      assertPrivilegePosture(restored, requirements);
+      await pool.query("ALTER FUNCTION audit.lookup() SECURITY INVOKER");
+      const invoker = await capture();
+      expect(diffPrivilegeManifests(baseline, invoker).removals).toMatchObject([
+        { kind: "routines", identity },
+      ]);
+      expectViolation(invoker, requirements, "MISSING_ROUTINE", identity);
+      await pool.query("ALTER FUNCTION audit.lookup() SECURITY DEFINER");
+      expect(await capture()).toEqual(baseline);
+    });
+  });
+
+  it("records the exact grant option without losing SELECT after revocation", async () => {
+    await withFixture(async ({ pool, group, capture, requirements: base }) => {
+      const table = base.relations[0]!;
+      const grant = grants([[table.owner, group, ["SELECT"]]])[0]!;
+      const requirements = { ...base, relations: [{ ...table, acl: [...table.acl, grant] }] };
+      await pool.query(`GRANT SELECT ON audit.items TO "${group}"`);
+      const baseline = await capture();
+      assertPrivilegePosture(baseline, requirements);
+      await pool.query(`GRANT SELECT ON audit.items TO "${group}" WITH GRANT OPTION`);
+      const delegated = await capture();
+      expect(delegated.relations[0]!.acl).toContainEqual({ ...grant, grantable: true });
+      expectViolation(delegated, requirements, "ACL_MISMATCH", table.identity, {
+        kind: "RELATION",
+        direction: "excess",
+        grant: { ...grant, grantable: true },
+      });
       await pool.query(`REVOKE GRANT OPTION FOR SELECT ON audit.items FROM "${group}"`);
-      expect(JSON.stringify(diffPrivilegeManifests(changed, await capture()))).toContain("items");
+      const restored = await capture();
+      expect(restored).toEqual(baseline);
+      assertPrivilegePosture(restored, requirements);
     });
   });
 
   it("shows removal of the last table and rejects missing configured scope", async () => {
-    await withFixture(async ({ pool, app, worker, capture }) => {
+    await withFixture(async ({ pool, app, worker, capture, requirements }) => {
       const before = await capture();
+      assertPrivilegePosture(before, requirements);
+      expectViolation(
+        before,
+        { ...requirements, nonTenantTables: [["audit", "items"]] },
+        "NO_TENANT_COVERAGE",
+        ["audit"],
+      );
       await pool.query("DROP TABLE audit.items");
       const after = await capture();
-      expect(JSON.stringify(diffPrivilegeManifests(before, after))).toContain("items");
+      expect(diffPrivilegeManifests(before, after).removals).toMatchObject([
+        { kind: "policies", identity: ["audit", "items", "tenant"], after: null },
+        { kind: "relations", identity: ["audit", "items"], after: null },
+      ]);
+      expectViolation(after, requirements, "NO_TENANT_COVERAGE", ["audit"]);
+      await pool.query(`
+        CREATE TABLE audit.items (id integer, label text);
+        ALTER TABLE audit.items ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE audit.items FORCE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON audit.items TO "${app}" USING (true) WITH CHECK (true);
+        GRANT SELECT ON audit.items TO "${app}";
+      `);
+      expect(await capture()).toEqual(before);
       const client = await pool.connect();
       try {
         await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -1181,7 +1622,7 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
         await client.query("SET LOCAL IntervalStyle = postgres");
         await client.query("SET LOCAL TimeZone = 'UTC'");
         await expect(
-          capturePrivilegeManifest(client as unknown as PgQueryClient, {
+          capturePrivilegeManifest(client, {
             schemas: ["missing_schema"],
             roles: [app, worker],
             runtimeRole: app,
@@ -1196,46 +1637,68 @@ describe.runIf(Boolean(databaseUrl))("privilege manifest on PostgreSQL 18", () =
   });
 
   it("tracks policy command, roles, permissiveness and both expressions separately", async () => {
-    await withFixture(async ({ pool, app, worker, owner, capture }) => {
-      const admin = (await pool.query<{ name: string }>("SELECT current_user AS name")).rows[0]!
-        .name;
-      const requirements = fixtureRequirements(admin, app, worker, owner);
+    await withFixture(async ({ pool, app, worker, capture, requirements: base }) => {
+      const policy = { ...base.policies[0]!, check: null };
+      const requirements = { ...base, policies: [policy] };
+      const restore = `DROP POLICY tenant ON audit.items; CREATE POLICY tenant ON audit.items TO "${app}" USING (true)`;
+      await pool.query(restore);
       const baseline = await capture();
-      const mutations = [
-        `CREATE POLICY tenant ON audit.items FOR SELECT TO "${app}" USING (true)`,
-        `CREATE POLICY tenant ON audit.items TO "${worker}" USING (true) WITH CHECK (true)`,
-        `CREATE POLICY tenant ON audit.items AS RESTRICTIVE TO "${app}" USING (true) WITH CHECK (true)`,
-        `CREATE POLICY tenant ON audit.items TO "${app}" USING (label = 'a  b') WITH CHECK (true)`,
-        `CREATE POLICY tenant ON audit.items TO "${app}" USING (true) WITH CHECK (false)`,
-      ];
-      for (const mutation of mutations) {
-        await pool.query(`DROP POLICY tenant ON audit.items; ${mutation}`);
-        const changed = await capture();
-        expect(JSON.stringify(diffPrivilegeManifests(baseline, changed))).toContain("tenant");
-        expectViolation(changed, requirements, "POLICY_MISMATCH", ["audit", "items", "tenant"]);
+      assertPrivilegePosture(baseline, requirements);
+      for (const [definition, name, after] of [
+        [`FOR SELECT TO "${app}" USING (true)`, "command", "r"],
+        [`TO "${worker}" USING (true)`, "roles", [{ kind: "role", name: worker }]],
+        [`AS RESTRICTIVE TO "${app}" USING (true)`, "permissive", false],
+        [`TO "${app}" USING (label = 'a  b')`, "using", "(label = 'a  b'::text)"],
+        [`TO "${app}" USING (true) WITH CHECK (false)`, "check", "false"],
+      ] as const) {
         await pool.query(
-          `DROP POLICY tenant ON audit.items; CREATE POLICY tenant ON audit.items TO "${app}" USING (true) WITH CHECK (true)`,
+          `DROP POLICY tenant ON audit.items; CREATE POLICY tenant ON audit.items ${definition}`,
         );
+        const changed = await capture();
+        expect(changed.policies).toEqual([{ ...policy, [name]: after }]);
+        expect(diffPrivilegeManifests(baseline, changed).changes).toMatchObject([
+          {
+            kind: "policies",
+            identity: policy.identity,
+            fields: [{ name, before: policy[name], after }],
+          },
+        ]);
+        expectViolation(changed, requirements, "POLICY_MISMATCH", policy.identity);
+        await pool.query(restore);
         const restored = await capture();
-        expect(formatPrivilegeManifest(restored)).toBe(formatPrivilegeManifest(baseline));
-        expect(() => assertPrivilegePosture(restored, requirements)).not.toThrow();
+        expect(restored).toEqual(baseline);
+        assertPrivilegePosture(restored, requirements);
       }
     });
   });
 
-  it("distinguishes invoker views and owner-only changes", async () => {
-    await withFixture(async ({ pool, app, owner, capture }) => {
-      await pool.query(
-        `CREATE VIEW audit.visible AS SELECT * FROM audit.items; GRANT SELECT ON audit.visible TO "${app}"`,
-      );
-      const baseline = await capture();
-      await pool.query("ALTER VIEW audit.visible SET (security_invoker = true)");
+  it("denies default views, permits invoker views and identifies table owner drift", async () => {
+    await withFixture(async ({ pool, app, owner, capture, requirements: base }) => {
+      const identity = ["audit", "visible"];
+      const requirements = {
+        ...base,
+        relations: [...base.relations, { ...base.relations[0]!, identity }],
+      };
+      await pool.query(`
+        CREATE VIEW audit.visible WITH (security_invoker=true) AS SELECT * FROM audit.items;
+        GRANT SELECT ON audit.visible TO "${app}"`);
       const invoker = await capture();
-      expect(JSON.stringify(diffPrivilegeManifests(baseline, invoker))).toContain("visible");
+      assertPrivilegePosture(invoker, requirements);
       await pool.query("ALTER VIEW audit.visible RESET (security_invoker)");
-      expect(formatPrivilegeManifest(await capture())).toBe(formatPrivilegeManifest(baseline));
+      const unsafe = await capture();
+      expectField(invoker, unsafe, "relations", identity, "securityInvoker", true, false);
+      expectViolation(unsafe, requirements, "VIEW_NOT_INVOKER", identity);
+      await pool.query("ALTER VIEW audit.visible SET (security_invoker=true)");
+      const restored = await capture();
+      expect(restored).toEqual(invoker);
+      assertPrivilegePosture(restored, requirements);
       await pool.query(`ALTER TABLE audit.items OWNER TO "${owner}"`);
-      expect(JSON.stringify(diffPrivilegeManifests(baseline, await capture()))).toContain(owner);
+      const changed = await capture();
+      const table = base.relations[0]!;
+      expectField(invoker, changed, "relations", table.identity, "owner", table.owner, owner);
+      expectViolation(changed, requirements, "OWNER_MISMATCH", table.identity);
+      await pool.query("ALTER TABLE audit.items OWNER TO CURRENT_USER");
+      expect(await capture()).toEqual(invoker);
     });
   });
 });

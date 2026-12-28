@@ -187,8 +187,93 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
 }
 
 describe.runIf(Boolean(databaseUrl))("privilege capture coverage on PostgreSQL 18", () => {
+  it.each(["VIEW", "MATERIALIZED VIEW", "FOREIGN TABLE"])(
+    "checks column-only SELECT on %s",
+    async (kind) => {
+      await withFixture(async ({ pool, app, group, requirements, capture, owner }) => {
+        if (kind === "FOREIGN TABLE")
+          await pool.query(
+            "CREATE FOREIGN DATA WRAPPER stub; CREATE SERVER remote FOREIGN DATA WRAPPER stub; CREATE FOREIGN TABLE audit.probe (id integer) SERVER remote",
+          );
+        else await pool.query(`CREATE ${kind} audit.probe AS SELECT 1 AS id`);
+        const identity = ["audit", "probe"] as const;
+        const expected = {
+          identity,
+          owner,
+          acl: requirements.relations[0]!.acl.filter(
+            (g) => g.grantee.kind === "role" && g.grantee.name === owner,
+          ),
+          columns: [{ name: "id", acl: [] }],
+        };
+        const closed = { ...requirements, relations: [...requirements.relations, expected] };
+        assertPrivilegePosture(await capture(), closed);
+        for (const [grantee, switchOnly] of [
+          [app, false],
+          [group, false],
+          [group, true],
+          ["PUBLIC", false],
+        ] as const) {
+          if (grantee === group)
+            await pool.query(
+              `GRANT "${group}" TO "${app}" WITH INHERIT ${!switchOnly}, SET ${switchOnly}`,
+            );
+          const target = grantee === "PUBLIC" ? "PUBLIC" : `"${grantee}"`;
+          await pool.query(`GRANT SELECT(id) ON audit.probe TO ${target}`);
+          const grant: PgAclFact = {
+            grantor: owner,
+            grantee: grantee === "PUBLIC" ? { kind: "public" } : { kind: "role", name: grantee },
+            privilege: "SELECT",
+            grantable: false,
+          };
+          const approved: PgPrivilegeRequirements = {
+            ...requirements,
+            allowedMemberships: grantee === group ? [[app, group]] : [],
+            relations: [
+              ...requirements.relations,
+              { ...expected, columns: [{ name: "id", acl: [grant] }] },
+            ],
+          };
+          const changed = await capture();
+          const probe = changed.relations.find((r) => r.identity[1] === "probe")!;
+          const appRead = { principal: { kind: "role", name: app }, privilege: "SELECT" };
+          expect(probe.access).toContainEqual({ ...appRead, allowed: false, grantable: false });
+          expect(probe.columns[0]!.access).toContainEqual({
+            ...appRead,
+            allowed: !switchOnly,
+            grantable: false,
+          });
+          if (switchOnly) {
+            expect(probe.columns[0]!.access).toContainEqual({
+              ...appRead,
+              principal: { kind: "role", name: group },
+              allowed: true,
+              grantable: false,
+            });
+          }
+          try {
+            assertPrivilegePosture(changed, approved);
+            throw new Error("expected column-only denial");
+          } catch (error) {
+            expect((error as PgPrivilegePostureError).violations).toEqual([
+              { code: kind === "VIEW" ? "VIEW_NOT_INVOKER" : "UNSUPPORTED_RELATION", identity },
+            ]);
+          }
+          if (kind === "VIEW") {
+            assertPrivilegePosture(changed, { ...approved, reviewedViews: [identity] });
+            await pool.query("ALTER VIEW audit.probe SET (security_invoker=true)");
+            assertPrivilegePosture(await capture(), approved);
+            await pool.query("ALTER VIEW audit.probe RESET (security_invoker)");
+          }
+          await pool.query(`REVOKE SELECT(id) ON audit.probe FROM ${target}`);
+          if (grantee === group) await pool.query(`REVOKE "${group}" FROM "${app}"`);
+          assertPrivilegePosture(await capture(), closed);
+        }
+      });
+    },
+  );
+
   it("records the implicit database-owner role and fails ownership control", async () => {
-    await withFixture(async ({ admin, database, app, owner, requirements, capture }) => {
+    await withFixture(async ({ admin, database, app, requirements, capture }) => {
       const baseline = await capture();
       expect(() => assertPrivilegePosture(baseline, requirements)).not.toThrow();
       await admin.query(`ALTER DATABASE "${database}" OWNER TO "${app}"`);
@@ -198,7 +283,7 @@ describe.runIf(Boolean(databaseUrl))("privilege capture coverage on PostgreSQL 1
         role: "pg_database_owner",
       });
       violation(changed, requirements, "RUNTIME_OWNER_CONTROL", ["current_database"]);
-      await admin.query(`ALTER DATABASE "${database}" OWNER TO "${owner}"`);
+      await admin.query(`ALTER DATABASE "${database}" OWNER TO CURRENT_USER`);
       assertPrivilegePosture(await capture(), requirements);
     });
   });

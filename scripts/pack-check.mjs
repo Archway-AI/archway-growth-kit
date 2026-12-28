@@ -426,6 +426,7 @@ try {
       const scope = join(consumer, "node_modules", "@archwayai");
       mkdirSync(scope, { recursive: true });
       symlinkSync(join(extractDir, "package"), join(scope, "pg-scope"));
+      symlinkSync(join(pkgNodeModules, "@types"), join(consumer, "node_modules", "@types"));
       writeFileSync(
         join(consumer, "check.mjs"),
         `import * as root from "@archwayai/pg-scope";
@@ -463,11 +464,23 @@ for (const name of ["capturePrivilegeManifest", "formatPrivilegeManifest", "diff
       ];
       writeFileSync(
         join(consumer, "check.mts"),
-        `import type * as Root from "@archwayai/pg-scope";
-import type * as Sub from "@archwayai/pg-scope/privileges";
+        `import * as Root from "@archwayai/pg-scope";
+import * as Sub from "@archwayai/pg-scope/privileges";
+import type { PoolClient } from "pg";
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 type Assert<T extends true> = T;
 export type Checks = [${privilegeTypes.map((name) => `Assert<Equal<Root.${name}, Sub.${name}>>`).join(", ")}];
+declare const client: PoolClient;
+declare const requirements: Root.PgPrivilegeRequirements;
+const options = { schemas: ["tenant"], roles: ["app"], runtimeRole: "app" };
+const before: Root.PgPrivilegeManifest = await Root.capturePrivilegeManifest(client, options);
+const after: Sub.PgPrivilegeManifest = await Sub.capturePrivilegeManifest(client, options);
+const baseline: string = Root.formatPrivilegeManifest(before);
+const current: string = Sub.formatPrivilegeManifest(after);
+const rootDiff: Root.PgPrivilegeDiff = Root.diffPrivilegeManifests(before, after);
+const subDiff: Sub.PgPrivilegeDiff = Sub.diffPrivilegeManifests(before, after);
+Root.assertPrivilegePosture(before, requirements);
+Sub.assertPrivilegePosture(after, requirements);
 `,
       );
       execFileSync(
@@ -475,7 +488,6 @@ export type Checks = [${privilegeTypes.map((name) => `Assert<Equal<Root.${name},
         [
           "--noEmit",
           "--strict",
-          "--skipLibCheck",
           "--target",
           "es2022",
           "--module",

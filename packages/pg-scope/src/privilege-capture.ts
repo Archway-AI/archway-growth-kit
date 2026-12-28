@@ -176,15 +176,17 @@ export async function capturePrivilegeManifest(
       throw new Error("Privilege catalog query failed");
     }
   };
-  const settings = await query(`SELECT current_setting('server_version_num')::int AS version,
-    current_setting('transaction_isolation') AS isolation, current_setting('transaction_read_only') AS read_only,
-    current_setting('search_path') AS search_path, current_setting('quote_all_identifiers') AS quote_all,
-    current_setting('standard_conforming_strings') AS strings, current_setting('DateStyle') AS date_style,
-    current_setting('IntervalStyle') AS interval_style, current_setting('TimeZone') AS timezone`);
+  const settings =
+    await query(`SELECT pg_catalog.current_setting('server_version_num')::int AS version,
+    pg_catalog.current_setting('transaction_isolation') AS isolation, pg_catalog.current_setting('transaction_read_only') AS read_only,
+    pg_catalog.current_setting('search_path') AS search_path, pg_catalog.current_setting('quote_all_identifiers') AS quote_all,
+    pg_catalog.current_setting('standard_conforming_strings') AS strings, pg_catalog.current_setting('DateStyle') AS date_style,
+    pg_catalog.current_setting('IntervalStyle') AS interval_style, pg_catalog.current_setting('TimeZone') AS timezone`);
   if (settings.rows.length !== 1) throw new Error("Incomplete privilege capture");
   const setting = settings.rows[0]!;
   if (
     typeof setting.version !== "number" ||
+    !Number.isInteger(setting.version) ||
     setting.version < PG18_MIN_SERVER_VERSION_NUM ||
     setting.version >= 190000
   )
@@ -560,6 +562,19 @@ export async function capturePrivilegeManifest(
       searchPath: paths.length === 0 ? null : paths,
     });
   }
+  const reachable = new Set([...requestedRoles, ...routines.map((routine) => routine.owner)]);
+  const targets = new Map<string, string[]>();
+  for (const { member, role } of [...memberships, ...implicitMemberships]) {
+    const roles = targets.get(member) ?? [];
+    roles.push(role);
+    targets.set(member, roles);
+  }
+  // Set iteration visits newly added targets, including cycles only once.
+  for (const member of reachable) {
+    for (const role of targets.get(member) ?? []) reachable.add(role);
+  }
+  if (reachable.size !== roleNames.length || roleNames.some((name) => !reachable.has(name)))
+    throw new Error("Incomplete privilege role graph");
   const transactionEnd = await query(
     "SELECT pg_catalog.pg_backend_pid() AS pid, pg_catalog.transaction_timestamp()::text AS started",
   );

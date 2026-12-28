@@ -134,7 +134,11 @@ SET LOCAL IntervalStyle = postgres;
 SET LOCAL TimeZone = 'UTC';
 ```
 
-A serializable read-only transaction also works. Capture takes an explicit schema list, audited roles, a runtime role, and an optional worker role. The posture requirements declare the expected inventory, owners, ACLs, policies, routine callers, and exceptions independently of the capture. Review extension-owned objects explicitly. Membership approval and membership delegation approval are separate.
+A serializable read-only transaction also works. Capture takes an explicit schema list, audited roles, a runtime role, and an optional worker role. The posture requirements declare the expected inventory, owners, ACLs, policies, routine callers, and exceptions independently of the capture. Membership approval and membership delegation approval are separate.
+
+Version 1 captures current privileges on the database, selected schemas, supported relations and their columns, and `SECURITY DEFINER` routines. It excludes sequence privileges, future grants in `pg_default_acl`, and `SECURITY INVOKER` routine grants. Changes confined to these exclusions produce no drift signal. A change from definer to invoker appears as a routine removal.
+
+Capture includes extension members among the selected relations and definers. Posture rejects each tagged member unless you list its kind and full identity in `reviewedExtensionObjects`. Review still requires the object's grants and owner to match your requirements.
 
 Compare formatted captures against a reviewed baseline and run `assertPrivilegePosture` even when the diff is empty. Review deletions as well as additions. Protect baseline access because policy expressions can contain literals. The manifest is separate from the behavioral conformance gate.
 

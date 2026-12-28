@@ -2,7 +2,7 @@
 
 These examples are reference documentation. They were authored for this TypeScript repository and have not been compiled or exercised here. Adapt the error types and cancellation handling to your service, and run the verification below against PostgreSQL 18.
 
-Connect directly to PostgreSQL 18 using a non-owner application login with `NOSUPERUSER NOBYPASSRLS`. Use a separate worker login for system work. Derive the tenant and user from authenticated context. A custom setting does not authorize a caller to choose a tenant. Configure RLS and the role-authorized system helper before using these examples.
+Connect directly to PostgreSQL 18 using a non-owner application login with `NOSUPERUSER NOBYPASSRLS`. Use a separate non-owner `NOSUPERUSER NOBYPASSRLS` worker login for system work. Derive the tenant and user from authenticated context. A custom setting does not authorize a caller to choose a tenant. Configure RLS and the role-authorized system helper before using these examples.
 
 ## Validate before checkout
 
@@ -26,91 +26,130 @@ The examples use the canonical workspace and user names, and example legacy alia
 
 Bind each name and value to `SELECT pg_catalog.set_config($1, $2, true)` and await every call before business SQL. The third argument makes the setting transaction-local. Pass the same transaction to every query. Do not pass it to detached work or use it after commit or rollback. Start a read-only transaction when requested and never permit a nested write inside it.
 
-## Use sqlx
+## Keep the checkout until cleanup finishes
 
-Use a direct connection and a capacity-one pool for the reuse test. The following shows the transaction boundary and cleanup. `entries` contains every configured name and value from the table above, validated before checkout. `label` is a bound probe prefix, not a tenant filter.
+Create one pool per login at startup. The examples use one connection per pool to test reuse. Pass the same pool to each `probe` call for that login. Supply `entries` with every validated pair from the table. Bind two distinct full probe labels, one per tenant.
+
+The guard owns the checkout as soon as acquisition completes. The transaction borrows it. If you cancel the future during begin, setup, business SQL, commit, or rollback, Rust drops the transaction before the guard. The armed guard retires the checkout on early returns and cancellation.
+
+These probes treat a server rejection of the business query as an ordinary error. They await rollback and allow reuse only if it succeeds. Keep the guard armed after setup errors, failed savepoint recovery, transport errors, or failed commit or rollback. If rollback fails, the examples propagate the rollback error.
+
+### Use sqlx
+
+At startup, create a pool with `let pool = PgPoolOptions::new().max_connections(1).connect(&database_url).await?;`.
 
 ```rust
-use sqlx::{Acquire, postgres::PgPoolOptions};
+use sqlx::{Acquire, PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions};
 
-let pool = PgPoolOptions::new().max_connections(1).connect(&database_url).await?;
-let mut conn = pool.acquire().await?;
-let mut tx = (&mut *conn).begin().await?;
-// If requested, do this before any other query in the transaction:
-// sqlx::query("SET TRANSACTION READ ONLY").execute(&mut *tx).await?;
-let mut setup_error = None;
-for (name, value) in &entries {
-    if let Err(e) = sqlx::query("SELECT pg_catalog.set_config($1, $2, true)")
-        .bind(name).bind(value).execute(&mut *tx).await {
-        setup_error = Some(e);
-        break;
+struct Guard {
+    conn: PoolConnection<Postgres>,
+    reusable: bool,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if !self.reusable {
+            self.conn.close_on_drop();
+        }
     }
 }
-if let Some(e) = setup_error {
-    let _ = tx.rollback().await;
-    conn.close_on_drop(); // Retire even if rollback succeeded after setup failure.
-    return Err(e.into());
-}
-let result = sqlx::query_scalar::<_, i64>(
-    "SELECT count(*) FROM orders WHERE label LIKE $1"
-).bind(label).fetch_one(&mut *tx).await;
-match result {
-    Ok(count) => match tx.commit().await {
-        Ok(()) => Ok(count),
-        Err(e) => { conn.close_on_drop(); Err(e.into()) }
-    },
-    Err(e) => {
-        if tx.rollback().await.is_err() { conn.close_on_drop(); }
-        Err(e.into())
+
+async fn probe(
+    pool: &PgPool, entries: &[(&str, &str)], read_only: bool, a: &str, b: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    let mut guard = Guard { conn: pool.acquire().await?, reusable: false };
+    let mut tx = (&mut *guard.conn).begin().await?;
+    let setup = async {
+        if read_only {
+            sqlx::query("SET TRANSACTION READ ONLY").execute(&mut *tx).await?;
+        }
+        for &(name, value) in entries {
+            sqlx::query("SELECT pg_catalog.set_config($1, $2, true)")
+                .bind(name).bind(value).execute(&mut *tx).await?;
+        }
+        Ok::<(), sqlx::Error>(())
+    }.await;
+    if let Err(e) = setup {
+        tx.rollback().await?;
+        return Err(e);
+    }
+
+    let result = sqlx::query_scalar::<_, String>(
+        "SELECT label FROM orders WHERE label IN ($1, $2)"
+    ).bind(a).bind(b).fetch_all(&mut *tx).await;
+    match result {
+        Ok(labels) => {
+            tx.commit().await?;
+            guard.reusable = true;
+            Ok(labels)
+        }
+        Err(e) => {
+            tx.rollback().await?;
+            guard.reusable = e.as_database_error().is_some();
+            Err(e)
+        }
     }
 }
 ```
 
-Treat a failure to begin or set read-only as a setup failure too. Keep the checkout handle until the transaction borrow ends. On uncertain cancellation, arrange for a cancellation guard to call `close_on_drop()` after the borrow ends. Await rollback when the task can still do so. Dropping a transaction alone does not confirm rollback. On a commit, rollback, or savepoint recovery failure, retire the checkout. `close_on_drop()` prevents the uncertain connection from returning to the pool.
+### Use tokio-postgres and deadpool-postgres
 
-## Use tokio-postgres and deadpool-postgres
-
-`tokio-postgres` does not supply a pool. Configure `deadpool-postgres` with `max_size(1)` for the reuse test. The manager must connect directly to PostgreSQL using the appropriate app or worker login. The sketch below uses a mutable object and a transaction borrowed from its client. `entries` and `label` have the same meaning as in the sqlx example.
+Use `deadpool-postgres` to pool the `tokio-postgres` clients. At startup, create a manager with `let manager = Manager::new(pg_config, tokio_postgres::NoTls);` for the local fixture. Build the pool once with `let pool = Pool::builder(manager).max_size(1).build()?;`.
 
 ```rust
 use deadpool_postgres::{Manager, Object, Pool};
 
-let manager = Manager::new(pg_config, tokio_postgres::NoTls);
-let pool = Pool::builder(manager).max_size(1).build()?;
-let mut object = pool.get().await?;
-let tx = object.transaction().await?;
-// For read-only work, issue SET TRANSACTION READ ONLY before other queries.
-let mut setup_error = None;
-for (name, value) in &entries {
-    if let Err(e) = tx.query_one(
-        "SELECT pg_catalog.set_config($1, $2, true)", &[name, value]
-    ).await {
-        setup_error = Some(e);
-        break;
-    }
-}
-if let Some(e) = setup_error {
-    let _ = tx.rollback().await;
-    drop(Object::take(object)); // Remove the uncertain client from the pool.
-    return Err(e.into());
-}
-let result = tx.query_one("SELECT count(*) FROM orders WHERE label LIKE $1", &[&label]).await;
-match result {
-    Ok(row) => {
-        let count: i64 = row.get(0);
-        match tx.commit().await {
-            Ok(()) => Ok(count),
-            Err(e) => { drop(Object::take(object)); Err(e.into()) }
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+struct Guard(Option<Object>);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if let Some(object) = self.0.take() {
+            drop(Object::take(object));
         }
     }
-    Err(e) => {
-        if tx.rollback().await.is_err() { drop(Object::take(object)); }
-        Err(e.into())
+}
+
+async fn probe(
+    pool: &Pool, entries: &[(&str, &str)], read_only: bool, a: &str, b: &str,
+) -> Result<Vec<String>, Error> {
+    let mut guard = Guard(Some(pool.get().await?));
+    let tx = guard.0.as_mut().unwrap().transaction().await?;
+    let setup = async {
+        if read_only {
+            tx.batch_execute("SET TRANSACTION READ ONLY").await?;
+        }
+        for &(name, value) in entries {
+            tx.query_one("SELECT pg_catalog.set_config($1, $2, true)", &[&name, &value]).await?;
+        }
+        Ok::<(), tokio_postgres::Error>(())
+    }.await;
+    if let Err(e) = setup {
+        tx.rollback().await?;
+        return Err(e.into());
+    }
+
+    let result = async {
+        let rows = tx.query("SELECT label FROM orders WHERE label IN ($1, $2)", &[&a, &b]).await?;
+        rows.iter().map(|row| row.try_get(0)).collect::<Result<Vec<String>, tokio_postgres::Error>>()
+    }.await;
+    match result {
+        Ok(labels) => {
+            tx.commit().await?;
+            drop(guard.0.take()); // Return the object to the pool.
+            Ok(labels)
+        }
+        Err(e) => {
+            tx.rollback().await?;
+            if e.as_db_error().is_some() {
+                drop(guard.0.take());
+            }
+            Err(e.into())
+        }
     }
 }
 ```
-
-Also retire the object on begin, read-only setup, or savepoint recovery failure. Use a cancellation guard that removes the object with `Object::take` when cancellation leaves the state uncertain. Await rollback whenever possible. Do not infer a successful rollback from dropping the transaction or object.
 
 ## Nest work and restore switches
 
@@ -120,13 +159,42 @@ An explicitly enabled scope switch needs more work. Before changing anything, re
 
 ## Verify both drivers on PostgreSQL 18
 
-Run the following suite independently for sqlx and tokio-postgres with a direct capacity-one pool, real RLS policies, the non-owner app login, and the separate worker login. Use unique probe labels and remove the fixture afterward. Record `SELECT pg_catalog.pg_backend_pid()` inside every transaction and probe. Require the same PID throughout the reuse test. A reconnect or a proxy backend change invalidates the proof even if the pool has capacity one.
+Run these checks for each driver against a direct connection with RLS enabled and forced on `orders`. Grant both logins table-level reads and inserts so the tests exercise policies. Require worker membership only for the worker login. Use unique labels and clean up the rows afterward.
 
-1. Commit one labelled row for tenant A and one for tenant B. In each tenant scope count both labels without a tenant predicate. A must see only A and B must see only B. Query by probe label, not tenant ID, so a missing RLS policy cannot be hidden by the test.
-2. Commit another row for A. In a separate B transaction insert a distinct row and roll it back. Under B, verify that the rolled-back row is absent. Keep an outer write after rolling back an inner savepoint and confirm the outer write commits.
-3. Test an enabled switch with previously empty settings. Verify empty values return after both a successful switch and a failed switch. Exercise savepoint recovery between expected errors.
-4. After commit and after rollback, start a raw transaction before setting any GUC. Inspect every managed setting with `current_setting(name, true)` and require each value to be empty or absent. Require zero visible probe rows in explicit unscoped mode. Test missing, empty, and whitespace settings separately. Missing and empty settings must expose no tenant rows. A whitespace-only setting must expose no tenant rows or raise a validation error. Recover with a rollback or savepoint between errors.
-5. Bypass client validation only for negative SQL tests. Require malformed raw UUID input to raise `22P02`; malformed text and conflicting canonical and legacy values must each raise `22023`. Require a cross-tenant write to raise `42501`. Roll back the transaction or recover a savepoint between expected SQL errors.
-6. Set the system flag as the app and require denial of cross-tenant access. With the separate worker login, require access only when the worker explicitly opts in with both configured system flags. Without opt-in, require no system access.
+### Prove reuse separately for each login
 
-A green Rust suite establishes behavior only for the actual driver, schema, roles, and PostgreSQL version under test. It does not replace the TypeScript live conformance gate.
+Record `SELECT current_user, pg_catalog.pg_backend_pid()` in every transaction, including raw probes. Require one stable PID for the app and a different stable PID for the worker. Any reconnect invalidates that login's reuse proof. Disable pool hooks that reset settings before inspection.
+
+After **each scoped commit and rollback**, reacquire from the same pool and begin a raw transaction. Before any reset or scope setup, check every managed value with `SELECT pg_catalog.current_setting($1, true)`. Require NULL or `''`. Run the two-label query immediately and require zero visible rows. Roll back the raw probe. Check explicit unscoped mode separately.
+
+1. Commit one row under A and one under B. Bind both full labels to `WHERE label IN ($1, $2)` with no tenant predicate. Compare the complete result in each scope. Require exactly A's label under A and exactly B's under B.
+2. Commit another A row. Insert a distinct B row and roll it back. Under B, require the original B label alone when probing both B labels.
+3. Keep an outer write after an inner savepoint rollback and verify the outer write commits. Switch from empty settings and verify restoration of every empty value on both success and failure.
+
+### Check tenant denial and compatibility
+
+Bypass client validation only in raw SQL probes. For every case, test the two-label SELECT and an INSERT for A with a fresh label. Use separate transactions for each statement. After each expected error, await rollback before continuing, or roll back to a savepoint and release it. Test truly missing settings on fresh backends before first use. A reused custom setting can persist as `''`.
+
+| Canonical and legacy tenant values                            | SELECT result                 | INSERT result                    |
+| ------------------------------------------------------------- | ----------------------------- | -------------------------------- |
+| Both absent, then both empty                                  | No rows                       | `42501`                          |
+| Whitespace only in one, other empty                           | No rows or `22P02` or `22023` | `42501`, `22P02`, or `22023`     |
+| Malformed UUID alone, then valid A plus malformed legacy UUID | `22P02`                       | `22P02`                          |
+| Malformed text alone, then valid A plus malformed legacy text | `22023`                       | `22023`                          |
+| Valid A and different valid B                                 | `22023`                       | `22023`                          |
+| A alone in either alias, then A in both                       | Only A's label                | A succeeds, B fails with `42501` |
+
+Use `not-a-valid-uuid` and `bad legacy; --` as malformed values. Roll back successful probe inserts. Also check single-setting deployments with the legacy alias omitted.
+
+### Check worker authorization
+
+The writer sets **both** configured system flags to `'1'` for worker mode. The transitional helper checks worker membership first. It treats `''` as absent and accepts either populated alias alone if it equals `'1'`. Clear tenant and user settings for these probes.
+
+- As the app, set both flags to `'1'`. Require a false helper result, zero visible labels and INSERT denial with `42501`.
+- As the worker, leave both flags absent, then try both empty and both `'0'`. Require false, zero labels and `42501` on INSERT.
+- Set only the canonical flag to `'1'`, only the legacy flag to `'1'`, then both to `'1'`. Require true and both labels in each case. Check that worker mode writes both flags and permits writes for both tenants under the fixture policy.
+- Set conflicting nonempty flags `'1'` and `'0'` as the worker. Require `22023` from the helper and protected reads and writes. Recover separately after each error.
+
+### Check checkout retirement
+
+Use separate failure tests. Inject begin, read-only setup, setting, savepoint recovery, commit and rollback failures. Cancel the task during each stage and during business SQL. Await task termination. After each uncertain outcome, require a replacement PID and clean raw settings and visibility. A setup error must retire the connection even when rollback succeeds. Check a normal business error with confirmed rollback in the stable-PID suite.

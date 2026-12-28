@@ -1,5 +1,6 @@
 import type {
   PgAclFact,
+  PgPrincipal,
   PgPolicyFact,
   PgPrivilegeManifest,
   PgPrivilegeObject,
@@ -35,6 +36,10 @@ export interface PgPrivilegeRequirements {
   readonly allowedMembershipAdmins: readonly (readonly [string, string])[];
 }
 export interface PgPrivilegeViolation {
+  readonly kind?: "DATABASE" | "SCHEMA" | "RELATION" | "COLUMN" | "ROUTINE";
+  readonly direction?: "missing" | "excess";
+  readonly grant?: PgAclFact;
+  readonly caller?: PgPrincipal;
   readonly code: string;
   readonly identity: readonly string[];
 }
@@ -66,6 +71,7 @@ export interface PgPrivilegeDiff {
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const key = (v: readonly string[]): string => JSON.stringify(v);
+const matches = (a: readonly string[], b: readonly string[]): boolean => key(a) === key(b);
 const unorderedFields = new Set([
   "schemas",
   "roles",
@@ -98,9 +104,6 @@ function canonical(value: unknown, field = ""): unknown {
   return value;
 }
 const encoded = (v: unknown): string => JSON.stringify(canonical(v));
-const sameSet = (a: readonly unknown[], b: readonly unknown[]): boolean =>
-  encoded(a.map((x) => canonical(x)).sort((x, y) => cmp(JSON.stringify(x), JSON.stringify(y)))) ===
-  encoded(b.map((x) => canonical(x)).sort((x, y) => cmp(JSON.stringify(x), JSON.stringify(y))));
 function requireVersion(manifest: PgPrivilegeManifest): void {
   if (manifest.version !== 1 || manifest.serverMajor !== 18)
     throw new Error("Incompatible privilege manifest format");
@@ -115,6 +118,8 @@ export function diffPrivilegeManifests(
 ): PgPrivilegeDiff {
   requireVersion(before);
   requireVersion(after);
+  const left = canonical(before) as PgPrivilegeManifest;
+  const right = canonical(after) as PgPrivilegeManifest;
   const additions: PgPrivilegeChange[] = [];
   const removals: PgPrivilegeChange[] = [];
   const changes: PgPrivilegeChange[] = [];
@@ -151,8 +156,8 @@ export function diffPrivilegeManifests(
       }
       return map;
     };
-    const a = toMap(before),
-      b = toMap(after);
+    const a = toMap(left),
+      b = toMap(right);
     for (const id of [...new Set([...a.keys(), ...b.keys()])].sort(cmp)) {
       const old = a.get(id),
         next = b.get(id);
@@ -161,12 +166,12 @@ export function diffPrivilegeManifests(
         additions.push({ kind: category, identity, before: null, after: next!.value, fields: [] });
       else if (!next)
         removals.push({ kind: category, identity, before: old.value, after: null, fields: [] });
-      else if (encoded(old.value) !== encoded(next.value)) {
+      else if (JSON.stringify(old.value) !== JSON.stringify(next.value)) {
         const names = [...new Set([...Object.keys(old.value), ...Object.keys(next.value)])].sort(
           cmp,
         );
         const fields = names
-          .filter((n) => encoded(old.value[n]) !== encoded(next.value[n]))
+          .filter((n) => JSON.stringify(old.value[n]) !== JSON.stringify(next.value[n]))
           .map((name) => ({
             name,
             before: old.value[name] ?? null,
@@ -185,7 +190,7 @@ export function diffPrivilegeManifests(
     additions,
     removals,
     changes,
-    scopeChanged: encoded(before.scope) !== encoded(after.scope),
+    scopeChanged: JSON.stringify(left.scope) !== JSON.stringify(right.scope),
   };
 }
 
@@ -198,9 +203,22 @@ export function assertPrivilegePosture(
   const add = (code: string, identity: readonly string[]): void => {
     violations.push({ code, identity });
   };
-  const matches = (a: readonly string[], b: readonly string[]): boolean => key(a) === key(b);
+  const compareGrants = (
+    kind: NonNullable<PgPrivilegeViolation["kind"]>,
+    identity: readonly string[],
+    actual: readonly PgAclFact[],
+    expected: readonly PgAclFact[],
+  ): void => {
+    const code = kind === "COLUMN" ? "COLUMN_ACL_MISMATCH" : "ACL_MISMATCH";
+    const grants = new Map(actual.map((grant) => [encoded(grant), grant]));
+    for (const grant of expected)
+      if (!grants.delete(encoded(grant)))
+        violations.push({ code, kind, identity, direction: "missing", grant });
+    for (const grant of grants.values())
+      violations.push({ code, kind, identity, direction: "excess", grant });
+  };
   const compareObjects = (
-    kind: string,
+    kind: NonNullable<PgPrivilegeViolation["kind"]>,
     actual: readonly PgPrivilegeObject[],
     expected: readonly PgExpectedObject[],
   ): void => {
@@ -208,8 +226,9 @@ export function assertPrivilegePosture(
       const want = expected.find((e) => matches(e.identity, x.identity));
       if (!want) add(`UNEXPECTED_${kind}`, x.identity);
       else {
-        if (x.owner !== want.owner) add("OWNER_MISMATCH", x.identity);
-        if (!sameSet(x.acl, want.acl)) add("ACL_MISMATCH", x.identity);
+        if (x.owner !== want.owner)
+          violations.push({ code: "OWNER_MISMATCH", kind, identity: x.identity });
+        compareGrants(kind, x.identity, x.acl, want.acl);
       }
     }
     for (const e of expected)
@@ -306,9 +325,8 @@ export function assertPrivilegePosture(
     manifest.roleChecks.some(
       (c) => switchable.has(c.subject) && c.target === owner && (c.usage || c.set),
     );
-  const runtimeAccess = (
-    principal: { readonly kind: "public" } | { readonly kind: "role"; readonly name: string },
-  ): boolean => principal.kind === "public" || switchable.has(principal.name);
+  const runtimeAccess = (principal: PgPrincipal): boolean =>
+    principal.kind === "public" || switchable.has(principal.name);
   for (const object of [
     manifest.database,
     ...manifest.schemas,
@@ -332,6 +350,8 @@ export function assertPrivilegePosture(
       if (runtimeAccess(access.principal) && access.privilege === "CREATE" && access.allowed)
         add("SCHEMA_CREATE", schema.identity);
   }
+  const readable = (object: Pick<PgPrivilegeObject, "access">): boolean =>
+    object.access.some((a) => a.allowed && a.privilege === "SELECT" && runtimeAccess(a.principal));
   let tenantCount = 0;
   for (const relation of manifest.relations) {
     if (
@@ -360,24 +380,20 @@ export function assertPrivilegePosture(
       relation.kind === "v" &&
       !relation.securityInvoker &&
       !requirements.reviewedViews.some((x) => matches(x, relation.identity)) &&
-      relation.access.some(
-        (a) => a.allowed && a.privilege === "SELECT" && runtimeAccess(a.principal),
-      )
+      (readable(relation) || relation.columns.some(readable))
     )
       add("VIEW_NOT_INVOKER", relation.identity);
     else if (
       (relation.kind === "m" || relation.kind === "f") &&
-      relation.access.some(
-        (a) => a.allowed && a.privilege === "SELECT" && runtimeAccess(a.principal),
-      )
+      (readable(relation) || relation.columns.some(readable))
     )
       add("UNSUPPORTED_RELATION", relation.identity);
     const expected = requirements.relations.find((e) => matches(e.identity, relation.identity));
     if (expected) {
       for (const col of relation.columns) {
         const e = expected.columns.find((c) => c.name === col.name);
-        if (!e || !sameSet(e.acl, col.acl))
-          add("COLUMN_ACL_MISMATCH", [...relation.identity, col.name]);
+        if (!e) add("COLUMN_ACL_MISMATCH", [...relation.identity, col.name]);
+        else compareGrants("COLUMN", [...relation.identity, col.name], col.acl, e.acl);
       }
       for (const col of expected.columns)
         if (!relation.columns.some((c) => c.name === col.name))
@@ -409,7 +425,7 @@ export function assertPrivilegePosture(
     if (
       routine.searchPath === null ||
       routine.searchPath.length !== 1 ||
-      !/^\s*(?:pg_catalog|"pg_catalog")\s*,\s*(?:pg_temp|"pg_temp")\s*$/.test(
+      !/^[ \t\n\r\v\f]*(?:pg_catalog|"pg_catalog")[ \t\n\r\v\f]*,[ \t\n\r\v\f]*(?:pg_temp|"pg_temp")[ \t\n\r\v\f]*$/.test(
         routine.searchPath[0] ?? "",
       )
     )
@@ -418,37 +434,25 @@ export function assertPrivilegePosture(
     if (!owner || owner.superuser || owner.bypassRls)
       add("PRIVILEGED_ROUTINE_OWNER", routine.identity);
     const expected = requirements.routines.find((r) => matches(r.identity, routine.identity));
-    for (const access of routine.access) {
-      if (access.privilege !== "EXECUTE") continue;
-      const name = access.principal.kind === "public" ? null : access.principal.name;
-      if (
-        access.allowed &&
-        (name === null || (name !== routine.owner && !expected?.callers.includes(name)))
-      )
-        add("UNAUTHORIZED_EXECUTE", routine.identity);
-      if (
-        access.grantable &&
-        (name === null || (name !== routine.owner && !expected?.grantOptionCallers.includes(name)))
-      )
-        add("UNAUTHORIZED_GRANT_OPTION", routine.identity);
-    }
-    for (const grant of routine.acl) {
-      const name = grant.grantee.kind === "public" ? null : grant.grantee.name;
-      if (
-        grant.privilege === "EXECUTE" &&
-        (name === null || (name !== routine.owner && !expected?.callers.includes(name)))
-      )
-        add("UNAUTHORIZED_EXECUTE", routine.identity);
-      if (
-        grant.grantable &&
-        (name === null || (name !== routine.owner && !expected?.grantOptionCallers.includes(name)))
-      )
-        add("UNAUTHORIZED_GRANT_OPTION", routine.identity);
-    }
+    const checkCaller = (caller: PgPrincipal, execute: boolean, grantable: boolean): void => {
+      const name = caller.kind === "public" ? null : caller.name;
+      if (name === routine.owner) return;
+      const context = { kind: "ROUTINE", identity: routine.identity, caller } as const;
+      if (execute && (name === null || !expected?.callers.includes(name)))
+        violations.push({ code: "UNAUTHORIZED_EXECUTE", ...context });
+      if (grantable && (name === null || !expected?.grantOptionCallers.includes(name)))
+        violations.push({ code: "UNAUTHORIZED_GRANT_OPTION", ...context });
+    };
+    for (const access of routine.access)
+      if (access.privilege === "EXECUTE")
+        checkCaller(access.principal, access.allowed, access.grantable);
+    for (const grant of routine.acl)
+      if (grant.privilege === "EXECUTE") checkCaller(grant.grantee, true, grant.grantable);
   }
-  const unique = new Map(violations.map((v) => [JSON.stringify([v.code, v.identity]), v]));
-  const sorted = [...unique.values()].sort(
-    (a, b) => cmp(a.code, b.code) || cmp(key(a.identity), key(b.identity)),
+  const unique = new Map(violations.map((v) => [encoded(v), v]));
+  const sorted = [...unique.values()].toSorted(
+    (a, b) =>
+      cmp(a.code, b.code) || cmp(key(a.identity), key(b.identity)) || cmp(encoded(a), encoded(b)),
   );
   if (sorted.length) throw new PgPrivilegePostureError(sorted);
 }

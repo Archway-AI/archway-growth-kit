@@ -5,6 +5,7 @@ import {
   assertPrivilegePosture,
   capturePrivilegeManifest,
   diffPrivilegeManifests,
+  formatPrivilegeManifest,
   PgPrivilegePostureError,
   type PgPrivilegeManifest,
   type PgPrivilegeRequirements,
@@ -107,19 +108,103 @@ const expectations: PgPrivilegeRequirements = {
   reviewedExtensionObjects: [],
 };
 
+const roundTrip = (manifest: PgPrivilegeManifest): PgPrivilegeManifest =>
+  JSON.parse(formatPrivilegeManifest(manifest));
+
 function violation(manifest: PgPrivilegeManifest, code: string, identity: readonly string[]): void {
   try {
     assertPrivilegePosture(manifest, expectations);
     throw new Error("posture unexpectedly passed");
   } catch (error) {
     expect(error).toBeInstanceOf(PgPrivilegePostureError);
-    expect((error as PgPrivilegePostureError).violations).toContainEqual({ code, identity });
+    expect((error as PgPrivilegePostureError).violations).toContainEqual(
+      expect.objectContaining({ code, identity }),
+    );
   }
 }
 
 describe("posture expectations independent of capture", () => {
   it("accepts the independently declared baseline", () => {
     expect(() => assertPrivilegePosture(base, expectations)).not.toThrow();
+  });
+
+  it("accepts quoted aliases and preserves distinct rejected paths", () => {
+    const routine = base.routines[0]!;
+    const path = (value: string) => ({
+      ...base,
+      routines: [{ ...routine, searchPath: [value] }],
+    });
+    assertPrivilegePosture(path(' \t"pg_catalog" , "pg_temp"\r\n'), expectations);
+    const before = "pg_catalog,\u00a0pg_temp";
+    const after = "pg_catalog, pg_temp\u00a0";
+    for (const value of [before, after]) violation(path(value), "UNSAFE_SEARCH_PATH", routineId);
+    expect(diffPrivilegeManifests(path(before), path(after)).changes.map((c) => c.fields)).toEqual([
+      [{ name: "searchPath", before: [before], after: [after] }],
+    ]);
+  });
+
+  it("reports only changed fields across permutations and canonical round trips", () => {
+    const acl = ["USAGE", "CREATE"].map((privilege) => ({
+      privilege,
+      grantee: subject,
+      grantable: false,
+      grantor: "owner",
+    }));
+    const schema = { ...base.schemas[0]!, acl };
+    const schemas = (names: string[]) => names.map((name) => ({ ...schema, identity: [name] }));
+    const before = { ...base, schemas: [schema, ...schemas(["z", "b"])] };
+    const after = {
+      ...base,
+      schemas: [...schemas(["y", "a"]), { ...schema, acl: acl.toReversed(), owner: "new" }],
+    };
+    const snapshot = structuredClone([before, after]);
+    const diff = diffPrivilegeManifests(before, after);
+    expect(diff).toEqual(diffPrivilegeManifests(roundTrip(before), roundTrip(after)));
+    expect(diff.changes).toEqual([
+      {
+        kind: "schemas",
+        identity: ["audit"],
+        before: roundTrip(before).schemas.find((x) => x.identity[0] === "audit"),
+        after: roundTrip(after).schemas.find((x) => x.identity[0] === "audit"),
+        fields: [{ name: "owner", before: "owner", after: "new" }],
+      },
+    ]);
+    expect(diff.additions.map((x) => x.identity)).toEqual([["a"], ["y"]]);
+    expect(diff.removals.map((x) => x.identity)).toEqual([["b"], ["z"]]);
+    expect([before, after]).toEqual(snapshot);
+  });
+
+  it("distinguishes grants and callers on a relation and zero-input function sharing a name", () => {
+    const identity = ["audit", "item"];
+    const select = { grantor: "owner", grantee: subject, privilege: "SELECT", grantable: false };
+    const execute = { ...select, privilege: "EXECUTE" };
+    const caller = { kind: "role", name: "other" } as const;
+    const manifest = {
+      ...base,
+      relations: [{ ...base.relations[0]!, acl: [select] }],
+      routines: [
+        {
+          ...base.routines[0]!,
+          identity,
+          access: [{ principal: caller, privilege: "EXECUTE", allowed: true, grantable: false }],
+        },
+      ],
+    };
+    const required = {
+      ...expectations,
+      routines: [{ ...expectations.routines[0]!, identity, acl: [execute] }],
+    };
+    try {
+      assertPrivilegePosture(manifest, required);
+      throw new Error("expected grant failures");
+    } catch (error) {
+      expect(error).toBeInstanceOf(PgPrivilegePostureError);
+      expect((error as PgPrivilegePostureError).violations).toEqual([
+        { code: "ACL_MISMATCH", kind: "RELATION", identity, direction: "excess", grant: select },
+        { code: "ACL_MISMATCH", kind: "ROUTINE", identity, direction: "missing", grant: execute },
+        { code: "UNAUTHORIZED_EXECUTE", kind: "ROUTINE", identity, caller },
+      ]);
+    }
   });
 
   it.each([
@@ -183,6 +268,67 @@ describe("query-only client failures", () => {
     timezone: "UTC",
   };
   it.each([
+    ["missing definer-only owner", ["app"]],
+    ["unreachable extra role", ["app", "owner", "other"]],
+  ] as const)("rejects a graph with a %s", async (_, names) => {
+    const transaction = [{ pid: 100, started: "fixed" }];
+    const object = { owner: "admin", acl_default: false, oid: "1" };
+    const responses = [
+      [settings],
+      transaction,
+      [{ name: "audit" }],
+      [{ name: "app" }],
+      names.map((name, i) => ({ ...base.roles[0]!, name, oid: String(10 + i) })),
+      [],
+      [],
+      [{ count: 0 }],
+      names.flatMap((actor) =>
+        names.map((target) => ({
+          subject: actor,
+          target,
+          member: actor === target,
+          usage: actor === target,
+          set: actor === target,
+          admin: false,
+        })),
+      ),
+      [object],
+      [{ ...object, name: "audit" }],
+      [{ relations: [], policies: [], routines: ["3"] }],
+      [],
+      [],
+      [
+        {
+          ...object,
+          oid: "3",
+          schema: "audit",
+          name: "f",
+          owner: "owner",
+          args: [],
+          kind: "f",
+          search_path: [],
+          extension: null,
+        },
+      ],
+      transaction,
+    ];
+    const client = {
+      query: async (sql: string) => {
+        if (sql.includes("aclexplode"))
+          return { rows: sql.startsWith("SELECT count") ? [{ count: 0 }] : [] };
+        if (sql.startsWith("SELECT pg_catalog.has_"))
+          return { rows: [{ allowed: false, grantable: false }] };
+        return { rows: responses.shift() };
+      },
+    } as unknown as PgQueryClient;
+    await expect(capturePrivilegeManifest(client, options)).rejects.toThrow(
+      "Incomplete privilege role graph",
+    );
+  });
+
+  it.each([
+    { ...settings, version: Number.NaN },
+    { ...settings, version: 180001.5 },
     { ...settings, version: 170000 },
     { ...settings, version: 190000 },
     { ...settings, read_only: "off" },
@@ -190,8 +336,17 @@ describe("query-only client failures", () => {
     { ...settings, search_path: "public" },
     { ...settings, timezone: "Europe/Paris" },
   ])("rejects invalid capture settings %j", async (row) => {
-    const client = { query: async () => ({ rows: [row] }) } as unknown as PgQueryClient;
+    const queries: string[] = [];
+    const client = {
+      query: async (sql: string) => {
+        queries.push(sql);
+        return { rows: [row] };
+      },
+    } as unknown as PgQueryClient;
     await expect(capturePrivilegeManifest(client, options)).rejects.toThrow();
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain("pg_catalog.current_setting");
+    expect(queries[0]).not.toMatch(/(?<!pg_catalog\.)current_setting\(/);
   });
   it.each([
     ["missing transaction row", 1, [], "Incomplete privilege capture"],
@@ -309,7 +464,7 @@ describe.runIf(Boolean(url))("security definer settings on PostgreSQL 18", () =>
           await client.query("SET LOCAL DateStyle = 'ISO, YMD'");
           await client.query("SET LOCAL IntervalStyle = postgres");
           await client.query("SET LOCAL TimeZone = 'UTC'");
-          const manifest = await capturePrivilegeManifest(client as unknown as PgQueryClient, {
+          const manifest = await capturePrivilegeManifest(client, {
             schemas: ["audit"],
             roles: [app],
             runtimeRole: app,
