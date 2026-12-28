@@ -50,10 +50,15 @@
     "./conformance": {
       "types": "./dist/conformance.d.ts",
       "import": "./dist/conformance.js"
+    },
+    "./privileges": {
+      "types": "./dist/privileges.d.ts",
+      "import": "./dist/privileges.js"
     }
   },
   "files": [
     "dist",
+    "docs",
     "README.md",
     "LICENSE",
     "NOTICE"

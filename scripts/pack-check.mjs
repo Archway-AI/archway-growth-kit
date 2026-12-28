@@ -1,5 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -323,6 +332,9 @@ const PACKAGES = [
       "package/dist/schema-normalizer.d.ts",
       "package/dist/conformance.js",
       "package/dist/conformance.d.ts",
+      "package/dist/privileges.js",
+      "package/dist/privileges.d.ts",
+      "package/docs/rust-scoping.md",
     ],
     smokeImports: [
       "dist/index.js",
@@ -332,6 +344,7 @@ const PACKAGES = [
       "dist/sql.js",
       "dist/schema-normalizer.js",
       "dist/conformance.js",
+      "dist/privileges.js",
     ],
   },
 ];
@@ -406,6 +419,73 @@ try {
       if (Object.keys(mod).length === 0) {
         throw new Error(`${pkg.name}: smoke import ${rel} had no runtime exports`);
       }
+    }
+
+    if (pkg.name === "@archwayai/pg-scope") {
+      const consumer = join(extractDir, "consumer");
+      const scope = join(consumer, "node_modules", "@archwayai");
+      mkdirSync(scope, { recursive: true });
+      symlinkSync(join(extractDir, "package"), join(scope, "pg-scope"));
+      writeFileSync(
+        join(consumer, "check.mjs"),
+        `import * as root from "@archwayai/pg-scope";
+import * as subpath from "@archwayai/pg-scope/privileges";
+for (const name of ["capturePrivilegeManifest", "formatPrivilegeManifest", "diffPrivilegeManifests", "assertPrivilegePosture", "PgPrivilegePostureError"]) {
+  if (typeof root[name] !== "function" || root[name] !== subpath[name]) throw new Error("Missing or mismatched export: " + name);
+}
+`,
+      );
+      execFileSync(process.execPath, ["check.mjs"], { cwd: consumer });
+      const privilegeTypes = [
+        "PgQueryClient",
+        "PgPrincipal",
+        "PgAclFact",
+        "PgAccessFact",
+        "PgPrivilegeObject",
+        "PgRoleFact",
+        "PgMembershipFact",
+        "PgImplicitMembershipFact",
+        "PgRoleCheck",
+        "PgColumnFact",
+        "PgRelationFact",
+        "PgPolicyFact",
+        "PgRoutineFact",
+        "PgPrivilegeCaptureOptions",
+        "PgPrivilegeManifest",
+        "PgExpectedObject",
+        "PgExpectedRelation",
+        "PgExpectedRoutine",
+        "PgPrivilegeRequirements",
+        "PgPrivilegeViolation",
+        "PgPrivilegePostureError",
+        "PgPrivilegeChange",
+        "PgPrivilegeDiff",
+      ];
+      writeFileSync(
+        join(consumer, "check.mts"),
+        `import type * as Root from "@archwayai/pg-scope";
+import type * as Sub from "@archwayai/pg-scope/privileges";
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+type Assert<T extends true> = T;
+export type Checks = [${privilegeTypes.map((name) => `Assert<Equal<Root.${name}, Sub.${name}>>`).join(", ")}];
+`,
+      );
+      execFileSync(
+        join(pkgDir, "node_modules/.bin/tsc"),
+        [
+          "--noEmit",
+          "--strict",
+          "--skipLibCheck",
+          "--target",
+          "es2022",
+          "--module",
+          "nodenext",
+          "--moduleResolution",
+          "nodenext",
+          "check.mts",
+        ],
+        { cwd: consumer, stdio: "pipe" },
+      );
     }
 
     if (packedPkg.bin && typeof packedPkg.bin === "object") {

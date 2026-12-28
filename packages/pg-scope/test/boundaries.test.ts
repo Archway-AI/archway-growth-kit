@@ -40,6 +40,7 @@ describe("pg-scope zero-dependency & clean-room boundaries", () => {
     join(PKG_ROOT, "README.md"),
     join(PKG_ROOT, "package.json"),
     join(PKG_ROOT, "NOTICE"),
+    join(PKG_ROOT, "docs", "rust-scoping.md"),
   ];
   const allScannedFiles = [...srcFiles, ...tsFiles(TEST), ...packageDocFiles];
 
@@ -77,7 +78,7 @@ describe("pg-scope zero-dependency & clean-room boundaries", () => {
     }
   });
 
-  it("contains zero clean-room violations across src/, test/, README.md, package.json, and NOTICE", () => {
+  it("contains zero clean-room violations across source, tests, and package documentation", () => {
     const banned = buildCleanRoomBannedPatterns();
     for (const file of allScannedFiles) {
       const text = readFileSync(file, "utf8");
