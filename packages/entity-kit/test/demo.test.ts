@@ -25,8 +25,17 @@ it("keeps new query matches out of the twelve-product draft", () => {
   expect(rows.map((row: { ref: unknown }) => row.ref)).toEqual(
     original.items.map((item) => item.ref),
   );
-  expect(rows[1]).toMatchObject({ unitsSold30d: 0, activeOffers: ["Summer bundle"] });
-  expect(rows[2]).toMatchObject({ unitsSold30d: null, recommendation: "request sales data" });
+  expect(rows[1]).toMatchObject({
+    unitsSold30d: 0,
+    activeOffers: ["Summer bundle"],
+    recommendation: "review overstock",
+  });
+  expect(rows[6]).toMatchObject({ onHand: 120, unitsSold30d: 60, recommendation: "hold" });
+  expect(rows[2]).toMatchObject({ metricsStatus: "absent", recommendation: "request sales data" });
+  expect(rows[2]).not.toHaveProperty("unitsSold30d");
+  expect(rows[5]).toMatchObject({ metricsStatus: "present", activeOffers: null });
+  expect(rows[0]).toMatchObject({ metricsStatus: "present", activeOffers: [] });
+  expect(result.liveQuery.newMatches).toMatchObject([{ name: "Compass", ref: { id: "prod_135" } }]);
   expect(
     rows.filter((row: { recommendation: string }) => row.recommendation === "draft promotion"),
   ).toMatchObject([

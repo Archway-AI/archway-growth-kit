@@ -10,7 +10,7 @@ Run this in a fresh checkout using Node.js 24.11 or newer. It needs no install, 
 node packages/entity-kit/examples/selection.mjs
 ```
 
-The [example](examples/selection.mjs) prints JSON. It combines synthetic inventory and metrics, proposes two promotions in memory and simulates a second read. Its illustrative rule uses a conservative combination of stock, margin, conversion, sentiment and existing offers. A missing metric is `null`, a measured zero is `0` and a known empty offer list is `[]`. Rates and discounts are in basis points.
+The [example](examples/selection.mjs) prints JSON. It combines synthetic inventory and metrics, proposes two promotions in memory and simulates a second read. Its illustrative rule uses a conservative combination of stock, margin, conversion, sentiment and existing offers. When no metrics row was returned, `metricsStatus` is `"absent"` and the fields are omitted. On a `"present"` row, an unknown value is `null`, a measured zero is `0` and a known empty offer list is `[]`. Rates and discounts are in basis points.
 
 | Inspect                      | Expected result                                                                 |
 | ---------------------------- | ------------------------------------------------------------------------------- |

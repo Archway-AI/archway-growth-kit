@@ -53,12 +53,14 @@ const authorizedMetrics = new Map([
   ["prod_133", metrics(9, 3700, 110, "negative", [])],
   ["prod_134", metrics(20, 4200, 310, "positive", [])],
 ]);
-const unavailable = metrics(null, null, null, null, null);
 
 const recommendations = selected.map(({ ref, name, onHand }) => {
-  const data = authorizedMetrics.get(ref.id) ?? unavailable;
+  const data = authorizedMetrics.get(ref.id);
+  if (data === undefined) {
+    return { ref, name, onHand, metricsStatus: "absent", recommendation: "request sales data" };
+  }
   const { unitsSold30d, marginBps, conversionBps, reviewSentiment, activeOffers } = data;
-  const review = { ref, name, onHand, ...data };
+  const review = { ref, name, onHand, metricsStatus: "present", ...data };
   if (unitsSold30d === null) return { ...review, recommendation: "request sales data" };
   if (onHand <= 2 * unitsSold30d) return { ...review, recommendation: "hold" };
   if (
@@ -85,6 +87,14 @@ const current = resolve(
   expected.items.flatMap(({ ref }) => tomorrow.filter((row) => isDeepStrictEqual(row.ref, ref))),
 );
 
+const queryComparison = compareSelection(expected, refreshed);
+const newMatches =
+  queryComparison.status === "changed"
+    ? eligible(tomorrow)
+        .filter(({ ref }) => queryComparison.added.some((added) => isDeepStrictEqual(added, ref)))
+        .map(({ ref, name }) => ({ ref, name }))
+    : [];
+
 console.log(
   JSON.stringify(
     {
@@ -94,7 +104,8 @@ console.log(
         minimumOnHand,
         today: selected.length,
         tomorrow: refreshed.items.length,
-        comparison: compareSelection(expected, refreshed),
+        comparison: queryComparison,
+        newMatches,
       },
       comparison: compareSelection(expected, current),
       draft: {

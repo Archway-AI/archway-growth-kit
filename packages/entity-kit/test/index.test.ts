@@ -151,6 +151,38 @@ describe("compareSelection", () => {
     expect(compare).toThrow(TypeError);
   });
 
+  it("preserves native ID case and leading zeros in revision tokens", () => {
+    const upper = { ...ref, id: "A" };
+    const lower = { ...ref, id: "a" };
+    const original = selection({ ref: upper, revision: "0018" });
+    expect(original.items[0]?.revision).toBe("0018");
+    expect(compareSelection(original, selection({ ref: lower, revision: "0018" }))).toEqual({
+      status: "changed",
+      added: [lower],
+      removed: [upper],
+      revised: [],
+    });
+  });
+
+  it("reports removal even when all remaining revisions match", () => {
+    expect(compareSelection(selection(first, second), selection(first))).toEqual({
+      status: "changed",
+      added: [],
+      removed: [second.ref],
+      revised: [],
+    });
+  });
+
+  it("lists every changed revision", () => {
+    const current = selection({ ...first, revision: "r3" }, { ...second, revision: "r4" });
+    expect(compareSelection(selection(first, second), current)).toEqual({
+      status: "changed",
+      added: [],
+      removed: [],
+      revised: [first.ref, second.ref],
+    });
+  });
+
   it("ignores order", () => {
     expect(compareSelection(selection(first, second), selection(second, first))).toEqual({
       status: "match",
