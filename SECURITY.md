@@ -1,12 +1,23 @@
-# Security Policy
+# Security policy
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
-Please report security or privacy vulnerabilities privately rather than opening a public GitHub issue:
+Report security or privacy vulnerabilities privately instead of opening a public GitHub issue:
 
-- **GitHub Private Vulnerability Reporting:** Use _Security → Advisories → Report a vulnerability_ on `Archway-AI/archway-growth-kit`.
-- **Email:** `security@archwayai.com`
+- **GitHub Private Vulnerability Reporting.** Open **Security**, **Advisories**, **Report a vulnerability** on `Archway-AI/archway-growth-kit`.
+- **Email.** Send a report to `security@archwayai.com`.
 
-Please include a clear description of the issue, reproduction steps or a minimal proof of concept, affected package(s) (`@archwayai/host-kit`, `@archwayai/workflow-kit`, `@archwayai/sender-port`), and any suggested remediation.
+Include a clear description of the issue, reproduction steps or a minimal proof of concept, the affected packages, and any suggested remediation. This policy covers all ten packages in this repository:
+
+- `@archwayai/pg-scope`
+- `@archwayai/sender-port`
+- `@archwayai/workflow-kit`
+- `@archwayai/migration-kit`
+- `@archwayai/config-kit`
+- `@archwayai/shadow-sink`
+- `@archwayai/host-kit`
+- `@archwayai/console-kit`
+- `@archwayai/block-ast`
+- `@archwayai/app-cli`
 
 We acknowledge security reports within 2 business days and coordinate disclosure once a fix is verified.
