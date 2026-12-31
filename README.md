@@ -1,6 +1,6 @@
 # archway-growth-kit
 
-[![CI](https://github.com/Archway-AI/archway-growth-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/Archway-AI/archway-growth-kit/actions/workflows/ci.yml)
+[![CI](https://github.com/Archway-AI/archway-growth-kit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Archway-AI/archway-growth-kit/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![npm @archwayai/pg-scope](https://img.shields.io/npm/v/@archwayai/pg-scope?label=%40archwayai%2Fpg-scope)](https://www.npmjs.com/package/@archwayai/pg-scope)
 
