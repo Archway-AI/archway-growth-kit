@@ -66,8 +66,8 @@ describe("@archwayai/app-cli manifest, starters & CLI", () => {
 
         const readme = readFileSync(join(dir, "README.md"), "utf8");
         expect(readme).not.toContain("—");
-        expect(readme).not.toMatch(/^npx @archwayai\/app-cli\b/m);
-        expect(readme).toContain("packages/app-cli/dist/cli.js");
+        expect(readme).toMatch(/^npx @archwayai\/app-cli\b/m);
+        expect(readme).not.toContain("packages/app-cli/dist/cli.js");
 
         const valOut: string[] = [];
         const valCode = await runCli(["validate", dir, "--json"], {

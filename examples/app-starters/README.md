@@ -10,21 +10,15 @@ Three GitHub-repo starter templates ready to push to GitHub and install from **S
 
 ## Scaffold and develop locally
 
-`@archwayai/app-cli` is currently workspace-only and not yet published to npm. Build it once from the repository root and run the compiled CLI directly. Once `@archwayai/app-cli` is published to npm, `npx @archwayai/app-cli` will work without cloning this repository.
-
 ```bash
-# Install dependencies and build @archwayai/app-cli from the repository root
-pnpm install --frozen-lockfile --ignore-scripts
-pnpm --filter @archwayai/app-cli... build
-
 # Scaffold a starter into a new directory
-node packages/app-cli/dist/cli.js init ./my-app --template function --slug my-vip-discount
+npx @archwayai/app-cli init ./my-app --template function --slug my-vip-discount
 
 # Validate manifest and artifact SHA-256 digests
-node packages/app-cli/dist/cli.js validate ./my-app
+npx @archwayai/app-cli validate ./my-app
 
 # Live-sync edits to a Shadow store
-ARCHWAY_ADMIN_TOKEN=... node packages/app-cli/dist/cli.js dev ./my-app \
+ARCHWAY_ADMIN_TOKEN=... npx @archwayai/app-cli dev ./my-app \
   --target https://commerce-stg.example.com \
   --org-id <shadow-org-uuid>
 ```
