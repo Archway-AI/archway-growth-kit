@@ -500,13 +500,30 @@ Sub.assertPrivilegePosture(after, requirements);
       );
     }
 
-    if (packedPkg.bin && typeof packedPkg.bin === "object") {
-      for (const [binName, binRel] of Object.entries(packedPkg.bin)) {
-        const binOut = execFileSync(
-          process.execPath,
-          [join(extractDir, "package", String(binRel)), "--version", "--json"],
-          { encoding: "utf8" },
-        );
+    if (packedPkg.bin) {
+      const binEntries =
+        typeof packedPkg.bin === "string"
+          ? [[packedPkg.name, packedPkg.bin]]
+          : typeof packedPkg.bin === "object"
+            ? Object.entries(packedPkg.bin)
+            : [];
+      for (const [binName, binRel] of binEntries) {
+        const binFull = join(extractDir, "package", String(binRel));
+        const binMode = statSync(binFull).mode;
+        if ((binMode & 0o111) === 0) {
+          throw new Error(
+            `${pkg.name}: bin "${binName}" (${binRel}) is not executable (mode 0o${(binMode & 0o777).toString(8)}; expected 0o755)`,
+          );
+        }
+        const firstLine = readFileSync(binFull, "utf8").split(/\r?\n/, 1)[0];
+        if (firstLine !== "#!/usr/bin/env node") {
+          throw new Error(
+            `${pkg.name}: bin "${binName}" (${binRel}) must start with "#!/usr/bin/env node"`,
+          );
+        }
+        const binOut = execFileSync(process.execPath, [binFull, "--version", "--json"], {
+          encoding: "utf8",
+        });
         const parsedBin = JSON.parse(binOut);
         if (parsedBin.schema_version !== "1" || parsedBin.version !== packedPkg.version) {
           throw new Error(`${pkg.name}: bin "${binName}" returned unexpected version envelope`);

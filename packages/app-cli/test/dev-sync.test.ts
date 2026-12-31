@@ -34,7 +34,7 @@ describe("archway-app dev Shadow sync", () => {
         return json(200, {
           shop: {
             orgId,
-            name: isShadowStore ? "Magic Story (Shadow)" : "Magic Story Live",
+            name: isShadowStore ? "Fieldwork Goods (Shadow)" : "Fieldwork Goods Live",
             isShadow: isShadowStore,
           },
         });
