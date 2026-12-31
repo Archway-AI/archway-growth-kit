@@ -22,8 +22,8 @@ flowchart LR
   subgraph kits["Archway Commerce and Console kits"]
     host["@archwayai/host-kit (Shopify and Commerce OAuth and webhooks)"]
     console["@archwayai/console-kit (Console OIDC, S2S, and sign-in)"]
-    ast["@archwayai/block-ast (block AST patch and lint, workspace)"]
-    cli["@archwayai/app-cli (archway.app.v1 CLI, workspace)"]
+    ast["@archwayai/block-ast (block AST patch and lint)"]
+    cli["@archwayai/app-cli (archway.app.v1 CLI)"]
   end
 
   standalone ~~~ kits
@@ -44,12 +44,12 @@ flowchart LR
 
 ### Archway Commerce and Console kits
 
-| Package                                                    | npm                                                             | Runtime deps           | What it does                                                                                                                                                                                                                                  |
-| ---------------------------------------------------------- | --------------------------------------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`@archwayai/host-kit`](packages/host-kit/README.md)       | [`0.3.0`](https://www.npmjs.com/package/@archwayai/host-kit)    | `@shopify/shopify-api` | Shopify and Archway Commerce host adapters, OAuth and token custody, signed webhook verification and GDPR privacy routing, Console OIDC helpers, Shopify App Shell scope planner, and test fixtures.                                          |
-| [`@archwayai/console-kit`](packages/console-kit/README.md) | [`0.2.1`](https://www.npmjs.com/package/@archwayai/console-kit) | None                   | Archway Console App Plug-In Standard (`archway.console-app.v1`): manifest validation, DNS-pinned RS256 OIDC JWKS verification, single-store tenant binding, S2S HMAC auth, frame, attention, and action contracts, and Console sign-in pages. |
-| [`@archwayai/block-ast`](packages/block-ast/README.md)     | Workspace only (`0.1.0`)                                        | None                   | Unified Brand Kit, Component Manifest, and Page and Email Block AST schemas, lock-enforced surgical patch engine, WCAG and security preflight linter, DOM and email signifiers, Shopify OS 2.0 and App Proxy compilers, and MCP contracts.    |
-| [`@archwayai/app-cli`](packages/app-cli/README.md)         | Workspace only (`0.1.0`)                                        | None                   | CLI (`archway-app`) and TypeScript SDK for `archway.app.v1` GitHub-repo apps: starter templates in [`examples/app-starters/`](examples/app-starters/README.md), manifest and SHA-256 digest checks, install planning, and Shadow live sync.   |
+| Package                                                    | npm                                                             | Runtime deps           | What it does                                                                                                                                                                                                                                    |
+| ---------------------------------------------------------- | --------------------------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`@archwayai/host-kit`](packages/host-kit/README.md)       | [`0.3.0`](https://www.npmjs.com/package/@archwayai/host-kit)    | `@shopify/shopify-api` | Shopify and Archway Commerce host adapters, OAuth and token custody, signed webhook verification and GDPR privacy routing, Console OIDC helpers, Shopify App Shell scope planner, and test fixtures.                                            |
+| [`@archwayai/console-kit`](packages/console-kit/README.md) | [`0.2.1`](https://www.npmjs.com/package/@archwayai/console-kit) | None                   | Archway Console App Plug-In Standard (`archway.console-app.v1`): manifest validation, DNS-pinned RS256 OIDC JWKS verification, single-store tenant binding, S2S HMAC auth, frame, attention, and action contracts, and Console sign-in pages.   |
+| [`@archwayai/block-ast`](packages/block-ast/README.md)     | [`0.1.0`](https://www.npmjs.com/package/@archwayai/block-ast)   | None                   | Unified Brand Kit, Component Manifest, and Page and Email Block AST schemas, lock-enforced surgical patch engine, WCAG and security preflight linter, DOM and email signifiers, Shopify OS 2.0 and App Proxy compilers, and MCP contracts.      |
+| [`@archwayai/app-cli`](packages/app-cli/README.md)         | [`0.1.0`](https://www.npmjs.com/package/@archwayai/app-cli)     | None                   | CLI (`archway-app`) and TypeScript SDK for `archway.app.v1` GitHub-repo apps with starter templates in [`examples/app-starters/`](examples/app-starters/README.md), manifest and SHA-256 digest checks, install planning, and Shadow live sync. |
 
 ## Quickstarts
 
