@@ -67,6 +67,15 @@ export interface ConsoleSession {
   readonly expiresAt: number;
 }
 
+export interface ConsoleSignInPageOptions {
+  readonly status: number;
+  readonly title: string;
+  readonly message: string;
+  readonly links?: readonly (readonly [href: string, label: string])[] | undefined;
+  readonly headers?:
+    Headers | Readonly<Record<string, string>> | readonly (readonly [string, string])[] | undefined;
+}
+
 export interface ConsoleSignIn {
   /** GET. Sends the person to Console. Reads `returnTo` and `store_id` from the address. */
   start(request: Request): Promise<Response>;
@@ -191,7 +200,110 @@ function redirect(location: string, cookies: readonly string[] = []): Response {
 }
 
 function escapeHtml(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function assertSafePageHref(href: string): string {
+  if (RETURN_PATH_RE.test(href)) {
+    return href;
+  }
+  if (/[\p{Cc}\s]/u.test(href)) {
+    throw new Error("Console sign-in page link href must be a root-relative path or http(s) URL.");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(href);
+  } catch {
+    throw new Error("Console sign-in page link href must be a root-relative path or http(s) URL.");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Console sign-in page link href must use a root-relative path or http(s).");
+  }
+  return href;
+}
+
+const SIGN_IN_PAGE_STYLES =
+  ":root{color-scheme:light dark;--bg:#f8f7f5;--card:#ffffff;--ink:#1c1917;--muted:#57534e;--border:rgb(28 25 23 / 0.12);--btn-bg:#1c1917;--btn-fg:#fafaf9;--btn2-bg:#ffffff;--btn2-hover:#f3f2ef;--btn2-border:rgb(28 25 23 / 0.16)}" +
+  '@media (prefers-color-scheme:dark){:root:not([data-ds-mode="light"]){--bg:#09090b;--card:#16161a;--ink:#fafaf9;--muted:#d4d4d8;--border:rgb(250 250 249 / 0.1);--btn-bg:#fafaf9;--btn-fg:#09090b;--btn2-bg:#1c1c21;--btn2-hover:#24242b;--btn2-border:rgb(250 250 249 / 0.14)}}' +
+  ':root[data-ds-mode="dark"]{--bg:#09090b;--card:#16161a;--ink:#fafaf9;--muted:#d4d4d8;--border:rgb(250 250 249 / 0.1);--btn-bg:#fafaf9;--btn-fg:#09090b;--btn2-bg:#1c1c21;--btn2-hover:#24242b;--btn2-border:rgb(250 250 249 / 0.14)}' +
+  "*{box-sizing:border-box}" +
+  'body{font-family:"Instrument Sans",ui-sans-serif,system-ui,-apple-system,sans-serif;font-size:.875rem;line-height:1.5;margin:0;min-height:100dvh;display:grid;place-items:center;padding:1.5rem;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}' +
+  "main{width:min(26rem,100%);padding:1.75rem;background:var(--card);border:1px solid var(--border);border-radius:.75rem}" +
+  "h1{margin:1.25rem 0 0;font-size:1.125rem;line-height:1.33;font-weight:600;letter-spacing:-.025em}" +
+  "p{margin:.625rem 0 0;font-size:.875rem}h1+p{color:var(--muted)}" +
+  ".actions{margin-top:1.5rem;display:grid;gap:.625rem}.actions p{margin:0}" +
+  ".actions a{display:block;padding:.5625rem .875rem;text-align:center;text-decoration:none;font-size:.8125rem;line-height:1.25rem;font-weight:500;border-radius:.375rem;border:1px solid var(--btn2-border);background:var(--btn2-bg);color:var(--ink);transition:opacity .12s ease,background .12s ease}" +
+  ".actions a:hover{background:var(--btn2-hover)}" +
+  ".actions p:first-child a{background:var(--btn-bg);color:var(--btn-fg);border-color:var(--btn-bg)}" +
+  ".actions p:first-child a:hover{background:var(--btn-bg);opacity:.9}" +
+  ".actions a:focus-visible{outline:2px solid var(--ink);outline-offset:2px}" +
+  ".mark{display:inline-flex;align-items:center;justify-content:center;width:2.25rem;height:2.25rem;border-radius:.5rem;background:var(--btn-bg);color:var(--btn-fg)}";
+
+const ARCHWAY_EMBLEM_SVG =
+  '<span class="mark" aria-hidden="true"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 32 32"><path fill="currentColor" d="M13 4h6l9 24h-6L15 10l-3 8-3-7ZM8 13l6 15H8L4 19Z"/></svg></span>';
+
+/** Renders a standalone Archway New v3 HTML page for Console sign-in refusals and sign-out states. */
+export function renderConsoleSignInPage(options: ConsoleSignInPageOptions): Response {
+  const { status, title, message, links = [] } = options;
+  if (
+    !Number.isInteger(status) ||
+    status < 200 ||
+    status > 599 ||
+    status === 204 ||
+    status === 205 ||
+    status === 304
+  ) {
+    throw new RangeError(
+      "Console sign-in page status must be a body-bearing HTTP status (200-599).",
+    );
+  }
+  const headers = new Headers();
+  if (options.headers instanceof Headers) {
+    options.headers.forEach((value, key) => {
+      if (key.toLowerCase() !== "set-cookie") headers.append(key, value);
+    });
+    for (const cookie of options.headers.getSetCookie()) {
+      headers.append("set-cookie", cookie);
+    }
+  } else if (Array.isArray(options.headers)) {
+    for (const [key, value] of options.headers) {
+      headers.append(key, value);
+    }
+  } else if (options.headers !== undefined) {
+    for (const [key, value] of Object.entries(options.headers)) {
+      headers.append(key, value);
+    }
+  }
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set(
+    "content-security-policy",
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+  );
+  headers.set("cache-control", "no-store");
+  headers.set("referrer-policy", "no-referrer");
+  headers.set("x-content-type-options", "nosniff");
+
+  const safeTitle = escapeHtml(title);
+  const safeMessage = escapeHtml(message);
+  const anchors = links
+    .map(
+      ([href, label]) =>
+        `<p><a href="${escapeHtml(assertSafePageHref(href))}">${escapeHtml(label)}</a></p>`,
+    )
+    .join("");
+  return new Response(
+    `<!doctype html><html lang="en" data-ds-surface="app"><meta charset="utf-8">` +
+      `<meta name="viewport" content="width=device-width, initial-scale=1">` +
+      `<title>${safeTitle}</title><style>${SIGN_IN_PAGE_STYLES}</style>` +
+      `<main>${ARCHWAY_EMBLEM_SVG}<h1>${safeTitle}</h1><p>${safeMessage}</p>` +
+      `${anchors ? `<div class="actions">${anchors}</div>` : ""}</main></html>`,
+    { status, headers },
+  );
 }
 
 function page(
@@ -201,20 +313,7 @@ function page(
   links: readonly (readonly [href: string, label: string])[],
   headers: Headers,
 ): Response {
-  headers.set("content-type", "text/html; charset=utf-8");
-  headers.set(
-    "content-security-policy",
-    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
-  );
-  const anchors = links.map(([href, label]) => `<p><a href="${escapeHtml(href)}">${label}</a></p>`);
-  return new Response(
-    `<!doctype html><html lang="en"><meta charset="utf-8">` +
-      `<meta name="viewport" content="width=device-width, initial-scale=1">` +
-      `<title>${title}</title><style>:root{color-scheme:light dark}` +
-      `body{font:16px/1.5 system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1.5rem}` +
-      `</style><h1>${title}</h1><p>${message}</p>${anchors.join("")}</html>`,
-    { status, headers },
-  );
+  return renderConsoleSignInPage({ status, title, message, links, headers });
 }
 
 /**
