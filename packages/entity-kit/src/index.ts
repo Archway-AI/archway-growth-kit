@@ -46,7 +46,7 @@ function record(
 function opaque(value: unknown, path: string): string {
   if (
     typeof value !== "string" ||
-    !/^[\u0020-\u007e\u0080-\u{10ffff}]{1,256}$/u.test(value) ||
+    !/^[\u0020-\u007e\u0080-\ud7ff\ue000-\u{10ffff}]{1,256}$/u.test(value) ||
     value.trim() !== value
   ) {
     throw new TypeError(path);

@@ -42,11 +42,11 @@ Use an owner's paginated read to populate a view. Resolve the user's chosen rows
 }
 ```
 
-- `parseEntityRef(value)` returns a frozen copy of a reference. Every field is part of its identity. Keep owner IDs and revisions as opaque strings, including leading zeros. Use 1–256 Unicode code points, without outer whitespace, ASCII controls or DEL.
+- `parseEntityRef(value)` returns a frozen copy of a reference. Every field is part of its identity. Keep owner IDs and revisions as opaque strings, including leading zeros. Use 1–256 Unicode scalar values, without outer whitespace, ASCII controls or DEL.
 - `parseResolvedSelection(value)` copies and deeply freezes 1–1,000 revision-pinned items. Each selection covers one application, binding and kind. Use separate selections for separate owners. The upper bound limits the scope of a single review.
 - `compareSelection(expected, current)` validates both arguments. Order is irrelevant. A change returns full references in `added`, `removed` and `revised`. Input errors throw `TypeError` with a field path. A failed, partial or empty read must stop the caller until it can obtain a complete authorized result.
 
-[JSON Schema](selection.schema.json) describes the wire format. Other runtimes must additionally check that all items share the first item's app, binding and kind and that each ID occurs once, even across revisions. Keep this projection separate from existing app manifests.
+[JSON Schema](selection.schema.json) describes the wire format. Enable Unicode-aware regular expressions so that valid surrogate pairs count as one character. Other runtimes must additionally check that all items share the first item's app, binding and kind and that each ID occurs once, even across revisions. Keep this projection separate from existing app manifests.
 
 ## Before a write
 

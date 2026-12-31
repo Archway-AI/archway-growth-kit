@@ -25,6 +25,13 @@ describe("parseEntityRef", () => {
     expect(Object.isFrozen(parsed)).toBe(true);
   });
 
+  it("rejects unpaired surrogates that cannot round-trip through UTF-8", () => {
+    for (const value of ["\ud800", "a\udfff", "\ud801b"]) {
+      expect(() => parseEntityRef({ ...ref, id: value })).toThrow(TypeError);
+      expect(() => selection({ ...first, revision: value })).toThrow(TypeError);
+    }
+  });
+
   it("counts Unicode code points in identifiers and revisions", () => {
     const limit = "🍎".repeat(256);
     const item = { ref: { ...ref, id: limit }, revision: limit };
