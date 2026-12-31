@@ -10,6 +10,7 @@ import {
 import {
   CONSOLE_SIGN_IN_ERROR_HEADER,
   createConsoleSignIn,
+  renderConsoleSignInPage,
   type ConsoleSignInOptions,
 } from "../src/sign-in.ts";
 import { createConsoleTestIdp } from "../src/testing.ts";
@@ -810,5 +811,100 @@ describe("settings", () => {
     ["org scope with nobody to say who may", { allowOrgScope: true }],
   ])("throws at start-up for %s", (_label, overrides) => {
     expect(() => setup(overrides)).toThrow(/Console sign-in/);
+  });
+});
+
+describe("sign-in status page rendering", () => {
+  it("renders native Archway New v3 light and dark styling on refusal and sign-out pages", async () => {
+    const fresh = setup();
+    const refusal = await fresh.browser.visit(
+      fresh.signIn.callback,
+      `${CALLBACK}?code=abc&state=missing`,
+    );
+    const refusalHtml = await refusal.text();
+    expect(refusal.status).toBe(400);
+    expect(refusal.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(refusal.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+    );
+    expect(refusal.headers.get("cache-control")).toBe("no-store");
+    expect(refusal.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(refusal.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(refusalHtml).toContain('data-ds-surface="app"');
+    expect(refusalHtml).toContain("--bg:#f8f7f5");
+    expect(refusalHtml).toContain("--bg:#09090b");
+    expect(refusalHtml).toContain("Instrument Sans");
+    expect(refusalHtml).toContain('<div class="actions">');
+    expect(refusalHtml).toContain('<span class="mark" aria-hidden="true">');
+
+    const { signIn, browser } = await signedInWithAnAttemptOpen();
+    const signedOut = await browser.visit(signIn.signOut, `${APP}/auth/sign-out`, {
+      method: "POST",
+      headers: { origin: APP },
+    });
+    const signedOutHtml = await signedOut.text();
+    expect(signedOut.status).toBe(200);
+    expect(signedOutHtml).toContain('data-ds-surface="app"');
+    expect(signedOutHtml).toContain("You are signed out");
+    expect(signedOutHtml).toContain("Sign in again");
+  });
+
+  it("escapes HTML in title, message, href, and link labels while preserving caller headers", async () => {
+    const callerHeaders = new Headers({ "retry-after": "60", "cache-control": "public" });
+    callerHeaders.append("set-cookie", "a=1; Path=/; HttpOnly");
+    callerHeaders.append("set-cookie", "b=2; Path=/; HttpOnly");
+
+    const response = renderConsoleSignInPage({
+      status: 429,
+      title: 'Too many <script>"tries"</script>',
+      message: "Wait & 'retry' <b>later</b>.",
+      links: [
+        ["/auth/start?returnTo=%2Fgrowth&step=1", "Try <again> & 'continue'"],
+        ["https://console.example.test/stores?a=1&b=2", "Open Console"],
+      ],
+      headers: callerHeaders,
+    });
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("60");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.getSetCookie()).toEqual([
+      "a=1; Path=/; HttpOnly",
+      "b=2; Path=/; HttpOnly",
+    ]);
+
+    const html = await response.text();
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain("<b>later</b>");
+    expect(html).toContain("&lt;script&gt;&quot;tries&quot;&lt;/script&gt;");
+    expect(html).toContain("Wait &amp; &#39;retry&#39; &lt;b&gt;later&lt;/b&gt;.");
+    expect(html).toContain('href="/auth/start?returnTo=%2Fgrowth&amp;step=1"');
+    expect(html).toContain("Try &lt;again&gt; &amp; &#39;continue&#39;");
+  });
+
+  it.each([
+    "javascript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "//evil.example/phish",
+    "https://console.example.test/\nInjected",
+  ])("rejects unsafe link href %s", (badHref) => {
+    expect(() =>
+      renderConsoleSignInPage({
+        status: 400,
+        title: "Refused",
+        message: "Try again.",
+        links: [[badHref, "Bad"]],
+      }),
+    ).toThrow(/href/);
+  });
+
+  it.each([199, 204, 205, 304, 600, 400.5])("rejects non-body HTTP status %s", (badStatus) => {
+    expect(() =>
+      renderConsoleSignInPage({
+        status: badStatus,
+        title: "Invalid",
+        message: "Invalid status.",
+      }),
+    ).toThrow(/status/);
   });
 });
