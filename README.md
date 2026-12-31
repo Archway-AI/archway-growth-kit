@@ -4,7 +4,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![npm @archwayai/pg-scope](https://img.shields.io/npm/v/@archwayai/pg-scope?label=%40archwayai%2Fpg-scope)](https://www.npmjs.com/package/@archwayai/pg-scope)
 
-Apache-2.0 TypeScript and PostgreSQL 18 libraries for multi-tenant SaaS, commerce, and growth apps. Eight of the ten packages have zero runtime dependencies and run on Node.js 24 built-ins alone. Install any standalone package directly from npm without adopting the rest of this repository.
+Apache-2.0 TypeScript and PostgreSQL 18 libraries for multi-tenant SaaS, commerce, and growth apps. Eight of the ten release packages have zero runtime dependencies and run on Node.js 24 built-ins alone. Install any standalone package directly from npm without adopting the rest of this repository.
 
 ## Package map
 
@@ -52,6 +52,16 @@ flowchart LR
 | [`@archwayai/app-cli`](packages/app-cli/README.md)         | [`0.1.0`](https://www.npmjs.com/package/@archwayai/app-cli)     | None                   | CLI (`archway-app`) and TypeScript SDK for `archway.app.v1` GitHub-repo apps with starter templates in [`examples/app-starters/`](examples/app-starters/README.md), manifest and SHA-256 digest checks, install planning, and Shadow live sync. |
 
 ## Quickstarts
+
+### Try a revision check without installing dependencies
+
+Run this from a checkout with Node.js 24.11 or later.
+
+```sh
+node packages/entity-kit/examples/selection.mjs
+```
+
+The synthetic catalog grows from twelve matching products to thirteen. The draft keeps the original twelve and flags a changed item. The [entity selection experiment](packages/entity-kit/README.md) is a private workspace package. It has no npm release or service requirement.
 
 ### PostgreSQL 18 tenant scoping (`@archwayai/pg-scope`)
 

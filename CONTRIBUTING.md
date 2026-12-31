@@ -1,6 +1,6 @@
 # Contributing to Archway Growth Kit
 
-This workspace holds ten Apache-2.0 packages:
+This workspace holds ten Apache-2.0 release packages:
 
 - `@archwayai/pg-scope`
 - `@archwayai/sender-port`
@@ -12,6 +12,8 @@ This workspace holds ten Apache-2.0 packages:
 - `@archwayai/console-kit`
 - `@archwayai/block-ast`
 - `@archwayai/app-cli`
+
+The [entity selection experiment](packages/entity-kit/README.md) is a separate private workspace package. It participates in build, type checking, lint and tests. It is outside the release workflow and tarball checks.
 
 ## Prerequisites
 
