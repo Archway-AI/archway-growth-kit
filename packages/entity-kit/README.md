@@ -18,13 +18,13 @@ The example proposes a discount when stock exceeds twice the last 30 days of sal
 
 When no metrics row was returned, `metricsStatus` is `"absent"` and the fields are omitted. On a `"present"` row, an unknown value is `null`, a measured zero is `0` and a known empty offer list is `[]`.
 
-| JSON path                            | What to check                                                                      |
-| ------------------------------------ | ---------------------------------------------------------------------------------- |
-| `draft.recommendations`              | Twelve rows. Field mug and Headlamp qualify for a draft 10% discount.              |
-| `liveQuery.newMatches`               | Compass, `prod_135`, joined the live query.                                        |
-| `comparison.added`                   | Empty. The saved selection still has its original members.                         |
-| `comparison.revised`                 | The reference for Field mug, `prod_123`.                                           |
-| `expected.items` and `current.items` | Match the reference in each snapshot to see the revision change from `18` to `19`. |
+| JSON path                                   | What to check                                                                      |
+| ------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `draft.recommendations`                     | Twelve rows. Field mug and Headlamp qualify for a draft 10% discount.              |
+| `liveQuery.newMatches`                      | Compass, `prod_135`, joined the live query.                                        |
+| `comparison.added` and `comparison.removed` | Both empty. The saved selection still has its original members.                    |
+| `comparison.revised`                        | The reference for Field mug, `prod_123`.                                           |
+| `expected.items` and `current.items`        | Match the reference in each snapshot to see the revision change from `18` to `19`. |
 
 The example has no write path. This experimental workspace package has no npm release.
 
