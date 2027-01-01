@@ -150,4 +150,10 @@ function summary({ liveQuery, comparison, draft, expected: before, current: afte
   ].join("\n");
 }
 
-console.log(process.argv.includes("--summary") ? summary(result) : JSON.stringify(result, null, 2));
+export { result, refreshed };
+
+if (import.meta.main) {
+  console.log(
+    process.argv.includes("--summary") ? summary(result) : JSON.stringify(result, null, 2),
+  );
+}

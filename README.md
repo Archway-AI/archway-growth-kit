@@ -65,7 +65,17 @@ node packages/entity-kit/examples/compare.mjs \
 
 The pack joined, the lamp left and the mug changed revision. Replace the sample paths with your own [selection files](packages/entity-kit/README.md#compare-your-own-files) or add `--check` before the paths to exit with code 2 when anything changes.
 
-### Review a draft promotion
+### See the changes in your browser
+
+```sh
+node packages/entity-kit/examples/browser/build.mjs
+```
+
+Open the printed file in a browser. Select **Headlamp drops out**. Both snapshots now contain twelve products. Find the replacement and the product whose revision changed. You can also [compare your own files](packages/entity-kit/README.md#use-the-offline-browser) without uploading them.
+
+### Try a revision check without installing dependencies
+
+Run this from a checkout with Node.js 24.11 or later.
 
 ```sh
 node packages/entity-kit/examples/selection.mjs --summary

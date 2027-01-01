@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+  />
+  <title>Selection Diff · Archway</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      --deep: #0e3932;
+      --sub: #47655e;
+      --line: #d6e0da;
+      background: #f7f8f3;
+      color: var(--deep);
+      font:
+        15px/1.48 -apple-system,
+        BlinkMacSystemFont,
+        "Segoe UI",
+        sans-serif;
+      margin: 0;
+    }
+    button,
+    a,
+    input,
+    textarea {
+      font: inherit;
+      accent-color: #0c6756;
+    }
+    button,
+    a {
+      cursor: pointer;
+    }
+    button {
+      border: 1px solid #cbdad3;
+      padding: 9px 15px;
+      border-radius: 9px;
+      background: white;
+      color: inherit;
+      font-weight: 550;
+      font-size: 14px;
+    }
+    button:hover {
+      background: #e7f3ed;
+      border-color: #7a9c92;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: auto;
+    }
+    a {
+      color: #09544a;
+    }
+    button.primary {
+      background: var(--deep);
+      border-color: var(--deep);
+      color: white;
+    }
+    button.primary:hover {
+      background: #176352;
+    }
+    button:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    summary:focus-visible,
+    textarea:focus-visible {
+      outline: 3px solid #1884c1;
+      outline-offset: 3px;
+    }
+    header,
+    main,
+    footer {
+      width: min(1120px, 92%);
+      margin: auto;
+    }
+    header,
+    .bar,
+    .line,
+    .actions,
+    footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header {
+      height: 70px;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand {
+      font-size: 17px;
+      font-weight: 650;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand svg {
+      width: 32px;
+      height: 32px;
+    }
+    header small:before {
+      display: inline-block;
+      content: "";
+      background: #178059;
+      height: 8px;
+      width: 8px;
+      border-radius: 50%;
+      margin-right: 7px;
+    }
+    small,
+    footer,
+    .note {
+      color: var(--sub);
+      font-size: 13px;
+    }
+    .hero {
+      padding: 24px 0 21px;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font:
+        500 clamp(38px, 4.2vw, 57px)/1.08 Georgia,
+        serif;
+      letter-spacing: -0.04em;
+    }
+    h2 {
+      font-size: 22px;
+      letter-spacing: -0.03em;
+      line-height: 1.25;
+    }
+    h3 {
+      font-size: 15px;
+    }
+    .hero p {
+      font-size: 17px;
+      color: var(--sub);
+      margin-top: 9px;
+    }
+    .actions {
+      gap: 8px;
+    }
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(252px, 0.88fr) minmax(0, 2.12fr);
+      gap: 20px;
+      align-items: start;
+    }
+    .box {
+      border: 1px solid var(--line);
+      background: #fff;
+      border-radius: 17px;
+      overflow: hidden;
+    }
+    aside {
+      padding: 21px 19px;
+    }
+    aside > small {
+      display: block;
+      margin-top: 4px;
+    }
+    aside label {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      cursor: pointer;
+      border-bottom: 1px solid var(--line);
+      padding: 15px 0;
+    }
+    aside label:last-of-type {
+      border-bottom: 0;
+    }
+    label small {
+      display: block;
+      margin-top: 3px;
+    }
+    input {
+      width: 18px;
+      height: 18px;
+      margin: 2px 0;
+      flex: none;
+    }
+    aside .line {
+      margin-bottom: 7px;
+    }
+    aside .line button {
+      font-size: 13px;
+      border: 0;
+      padding: 4px 6px;
+      color: #096451;
+    }
+    aside p {
+      margin-top: 12px;
+      background: #f4f6f0;
+      border-radius: 10px;
+      padding: 12px;
+    }
+    #scope,
+    code,
+    pre,
+    textarea,
+    .rev,
+    .mono {
+      font:
+        13px/1.45 ui-monospace,
+        Menlo,
+        Consolas,
+        monospace;
+      overflow-wrap: anywhere;
+    }
+    #scope {
+      margin: 12px 0;
+      color: var(--sub);
+      font-size: 12px;
+    }
+    #summary {
+      background: var(--deep);
+      color: white;
+      padding: 20px 24px;
+    }
+    #summary h2 {
+      line-height: 1.35;
+      font-weight: 580;
+      font-size: 23px;
+    }
+    #summary p {
+      color: #cae0da;
+      margin-top: 3px;
+      font-size: 14px;
+    }
+    .counter {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      margin-top: 20px;
+      gap: 5px;
+    }
+    .counter div {
+      border-right: 1px solid #42665e;
+    }
+    .counter div:last-child {
+      border: none;
+    }
+    .counter div:not(:first-child) {
+      padding-left: 12px;
+    }
+    .counter strong {
+      display: block;
+      font:
+        500 31px/1.05 Georgia,
+        serif;
+    }
+    .counter span {
+      display: block;
+      font-size: 13px;
+      color: #d3e3de;
+      margin-top: 4px;
+    }
+    .counter div:nth-child(2) strong {
+      color: #90f3cc;
+    }
+    .counter div:nth-child(3) strong {
+      color: #ffa98c;
+    }
+    .counter div:nth-child(4) strong {
+      color: #ffd277;
+    }
+    .tools {
+      padding: 14px 22px;
+      border-bottom: 1px solid var(--line);
+    }
+    .tools button {
+      padding: 6px 11px;
+      font-size: 13px;
+    }
+    .tools label {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+    }
+    .row {
+      display: grid;
+      grid-template-columns:
+        minmax(0, 2.25fr) minmax(0, 1fr) minmax(0, 1fr)
+        minmax(0, 1.12fr);
+      gap: 14px;
+      align-items: center;
+      padding: 13px 22px;
+      overflow-wrap: anywhere;
+    }
+    .row + .row {
+      border-top: 1px solid #e2e8e3;
+    }
+    .row strong {
+      display: block;
+      font-weight: 600;
+    }
+    .row small {
+      font-size: 12px;
+    }
+    .column {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--sub);
+      background: #f5f8f6;
+      padding-block: 9px;
+    }
+    .pill {
+      display: inline-block;
+      padding: 4px 10px;
+      font-size: 13px;
+      font-weight: 600;
+      border-radius: 7px;
+    }
+    .added {
+      background: #d8f6e5;
+      color: #0b6541;
+    }
+    .removed {
+      background: #ffebe5;
+      color: #933817;
+    }
+    .revised {
+      background: #fff0d7;
+      color: #884b0c;
+    }
+    .same {
+      background: #edf1ef;
+      color: #365751;
+    }
+    .blank {
+      padding: 36px 22px;
+      text-align: center;
+    }
+    #rows {
+      max-height: 470px;
+      overflow: auto;
+    }
+    #rows:focus-visible {
+      outline: 3px solid #1884c1;
+      outline-offset: -3px;
+    }
+    #pending {
+      margin-bottom: 14px;
+      padding: 10px 14px;
+      background: #fff0d7;
+      color: #743c08;
+      border-radius: 10px;
+    }
+    summary {
+      cursor: pointer;
+      font-size: 14px;
+    }
+    footer {
+      padding: 20px 0 30px;
+    }
+    dialog {
+      max-width: min(900px, 94%);
+      color: inherit;
+      border: none;
+      box-shadow: 0 10px 90px #0229;
+      border-radius: 18px;
+      padding: 24px;
+      width: 100%;
+      max-height: 94dvh;
+    }
+    dialog::backdrop {
+      background: #092a25aa;
+    }
+    dialog p {
+      margin: 12px 0;
+    }
+    .edits {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+    textarea,
+    pre {
+      display: block;
+      width: 100%;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid #cadad3;
+      resize: vertical;
+      background: #f8faf7;
+      white-space: pre-wrap;
+      font-size: 13px;
+      margin: 6px 0 14px;
+      color: #173e34;
+    }
+    textarea {
+      height: min(320px, 42dvh);
+    }
+    pre {
+      max-height: 50vh;
+      overflow: auto;
+    }
+    #err {
+      color: #962d10;
+    }
+    #err:empty {
+      display: none;
+    }
+    #type {
+      font-size: 12px;
+      color: #176353;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+    }
+    .inline {
+      margin-top: 14px;
+    }
+    #custom {
+      padding-top: 16px;
+    }
+    #custom button {
+      margin-top: 14px;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    bdi {
+      unicode-bidi: isolate;
+    }
+    body {
+      overflow-wrap: anywhere;
+    }
+    @media (max-width: 820px) {
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+      aside {
+        padding: 15px;
+      }
+      aside label {
+        padding: 10px 0;
+      }
+      aside p {
+        margin-top: 5px;
+      }
+      .hero {
+        padding: 20px 0;
+      }
+      .edits {
+        grid-template-columns: 1fr;
+      }
+      textarea {
+        height: 20dvh;
+      }
+      .counter div:not(:first-child) {
+        padding-left: 5px;
+      }
+    }
+    @media (max-width: 560px) {
+      .workspace {
+        gap: 9px;
+      }
+      .hero p {
+        font-size: 15px;
+        margin-top: 6px;
+      }
+      .hero .actions {
+        width: 100%;
+      }
+      .hero button {
+        flex: 1;
+        padding: 9px 5px;
+        font-size: 13px;
+      }
+      header {
+        height: 52px;
+      }
+      .brand {
+        font-size: 15px;
+      }
+      .brand svg {
+        width: 27px;
+        height: 27px;
+      }
+      .row {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+        gap: 7px;
+        padding: 9px 14px;
+      }
+      .row > div:first-child {
+        grid-column: 1/-1;
+      }
+      .row strong {
+        display: inline;
+        margin-right: 6px;
+      }
+      .row .rev:before {
+        content: attr(data-label);
+        color: var(--sub);
+        display: block;
+        font-size: 10px;
+      }
+      .column {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        padding: 0;
+      }
+      .tools {
+        padding: 10px 14px;
+        gap: 8px;
+      }
+      .tools label,
+      .tools button {
+        font-size: 12px;
+      }
+      .tools button {
+        padding: 6px;
+      }
+      dialog {
+        padding: 15px;
+      }
+      dialog h2 {
+        font-size: 18px;
+      }
+      footer {
+        gap: 5px;
+        padding-top: 12px;
+      }
+      #type {
+        font-size: 11px;
+      }
+
+      .hero {
+        padding: 13px 0;
+        gap: 10px;
+      }
+      .hero h1 {
+        font-size: 35px;
+      }
+      aside h2 {
+        font-size: 18px;
+      }
+      aside label {
+        padding: 8px 0;
+      }
+      aside label small {
+        display: inline;
+        margin-left: 6px;
+      }
+      aside label,
+      aside label small {
+        font-size: 13px;
+      }
+      aside p.note {
+        padding: 8px;
+        font-size: 12px;
+      }
+      aside .line {
+        margin: 0 0 3px;
+      }
+      .counter {
+        grid-template-columns: repeat(4, 1fr);
+        gap: 4px;
+        margin-top: 12px;
+      }
+      .counter div {
+        border: none;
+      }
+      .counter span {
+        font-size: 11px;
+      }
+      .counter strong {
+        font-size: 24px;
+      }
+      .counter div:not(:first-child) {
+        padding: 0;
+      }
+      #summary p {
+        font-size: 13px;
+      }
+      #summary h2 {
+        font-size: 19px;
+      }
+      #summary {
+        padding: 12px;
+      }
+      #demo > small {
+        margin: 2px 0;
+      }
+    }
+    #scope,
+    #rows strong,
+    #rows small,
+    .rev {
+      white-space: pre-wrap;
+      unicode-bidi: isolate;
+    }
+    pre {
+      resize: none;
+    }
+  </style>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true">
+        <rect width="64" height="64" rx="15" fill="#0e3932" />
+        <path d="M12 32v18h9V32a11 11 0 0122 0v18h9V32a20 20 0 00-40 0" fill="#b7f4d7" />
+        <path d="M28 32h8v18h-8z" fill="#ffc768" /></svg
+      >Archway
+    </div>
+    <small>Runs locally · Offline</small>
+  </header>
+  <main>
+    <div class="bar hero">
+      <div>
+        <h1>Selection Diff</h1>
+        <p>See what changed between two snapshots before an agent acts.</p>
+      </div>
+      <div class="actions">
+        <button id="load" class="primary">Compare your JSON</button
+        ><button id="download">Save diff ↓</button>
+      </div>
+    </div>
+    <div class="bar" id="pending" hidden>
+      <span role="status"
+        >Showing the previous comparison. Compare or discard your edits to save a diff.</span
+      >
+      <button id="discard">Discard edits</button>
+    </div>
+    <div class="workspace">
+      <aside class="box">
+        <div class="line">
+          <span id="type">Inventory demo</span><button id="reset">Reset demo</button>
+        </div>
+        <section id="demo">
+          <h2>Simulate live changes</h2>
+          <small>Synthetic data · 12 saved products</small>
+          <label
+            ><input type="checkbox" autocomplete="off" id="add" checked /><span
+              ><b>Compass qualifies</b><small>Meets the 50-unit minimum.</small></span
+            ></label
+          >
+          <label
+            ><input type="checkbox" autocomplete="off" id="revise" checked /><span
+              ><b>Field mug changes</b><small>Revision 18 becomes 19.</small></span
+            ></label
+          >
+          <label
+            ><input type="checkbox" autocomplete="off" id="remove" /><span
+              ><b>Headlamp drops out</b><small>Stock falls below the cutoff.</small></span
+            ></label
+          >
+          <p class="note" id="cue"></p>
+        </section>
+        <section id="custom" hidden>
+          <h2>Local snapshots</h2>
+          <p class="note">
+            Confirm both reads are complete. An absent item may reflect a change in access.
+          </p>
+          <div id="scope"></div>
+          <button id="edit">Edit inputs</button>
+        </section>
+      </aside>
+      <section class="box" aria-label="Snapshot comparison">
+        <div id="summary" role="status">
+          <h2 id="title"></h2>
+          <p id="explain"></p>
+          <div class="counter" id="counts"></div>
+        </div>
+        <div class="bar tools">
+          <label><input type="checkbox" autocomplete="off" id="all" /> Include unchanged</label
+          ><button id="inspect">View diff JSON</button>
+        </div>
+        <div role="table" aria-label="Record revisions">
+          <div class="row column" role="row">
+            <div role="columnheader">Record</div>
+            <div role="columnheader">Saved revision</div>
+            <div role="columnheader">Live revision</div>
+            <div role="columnheader">Change</div>
+          </div>
+          <div id="rows" role="rowgroup" tabindex="0"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer>
+    <span
+      >Read-only comparison · A match never grants approval.<br />Saved diffs include identifiers
+      and omit revision values.</span
+    ><button id="format">Input format &amp; limits</button>
+  </footer>
+  <dialog id="inputs" aria-labelledby="ititle">
+    <div class="bar">
+      <h2 id="ititle">Compare two selections</h2>
+      <button data-close>Close</button>
+    </div>
+    <p>
+      Paste complete <code>archway.entity-selection.v1</code> snapshots. Each contains 1–1,000
+      records. Keep credentials and personal data out. Nothing is sent.
+    </p>
+    <details>
+      <summary>Input format &amp; limits</summary>
+      <p>
+        Use one app, binding and kind per snapshot. Each ID must be unique. Use strings of 1–256
+        characters for all reference fields and revisions. Keep leading zeros. Remove outer spaces
+        and ASCII controls.
+      </p>
+    </details>
+    <div class="edits">
+      <label
+        >Saved selection<textarea
+          id="before"
+          spellcheck="false"
+          autocomplete="off"
+          autocapitalize="off"
+        ></textarea></label
+      ><label
+        >Live selection<textarea
+          id="after"
+          spellcheck="false"
+          autocomplete="off"
+          autocapitalize="off"
+        ></textarea>
+      </label>
+    </div>
+    <p role="alert" id="err"></p>
+    <div class="bar">
+      <button id="sample">Load example pair</button
+      ><button id="compare" class="primary">Compare snapshots</button>
+    </div>
+  </dialog>
+  <dialog id="viewer" aria-labelledby="vtitle">
+    <div class="bar">
+      <h2 id="vtitle"></h2>
+      <button data-close>Close</button>
+    </div>
+    <p id="vtext"></p>
+    <pre id="json" tabindex="0"></pre>
+    <div class="bar">
+      <button id="select">Select JSON</button><button class="primary" id="save">Save file ↓</button>
+    </div>
+  </dialog>
+  <script type="module">
+    /*LIBRARY*/
+    /*APP*/
+  </script>
+</html>
