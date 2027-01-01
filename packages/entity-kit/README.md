@@ -30,7 +30,7 @@ The example has no write path. This experimental workspace package has no npm re
 
 ## Compare your own files
 
-Use two complete, authorized snapshots in the [selection format](selection.schema.json). Each file holds one JSON object. Run the [comparison script](examples/compare.mjs) from the repository root with Node.js 24.11 or newer. It reads local files and needs no install.
+Use two complete, authorized snapshots in the [selection format](selection.schema.json). Use regular files, each with one JSON object containing 1–1,000 items. Empty selections are invalid. Run the [comparison script](examples/compare.mjs) from the repository root with Node.js 24.11 or newer. It reads local files and needs no install.
 
 ```sh
 node packages/entity-kit/examples/compare.mjs \
@@ -49,6 +49,31 @@ For a CI check, put `--check` before the paths. Both modes write the same JSON t
 | Bad arguments, unreadable file or invalid selection | 1                 | 1              |
 
 Treat a read error separately from a change. Errors go to standard error. The comparator cannot tell whether either read was partial or whether access changed. A match alone never authorizes execution.
+
+## Use the offline browser
+
+Run this command from the repository root with Node.js 24.11 or later. It needs no install. Node may print an experimental warning for its TypeScript stripping API.
+
+```sh
+node packages/entity-kit/examples/browser/build.mjs
+```
+
+Open the printed `selection-diff.html` file in a modern browser. You can move the single file to another computer. It includes the comparison code and synthetic data. It needs no server.
+
+1. Select **Headlamp drops out**. The live query has twelve products again. Compass joined, Headlamp left and Field mug changed revision. The saved selection stays fixed.
+2. Turn all three switches off to see a match. Choose **Include unchanged** to inspect every record.
+3. Choose **Compare your JSON**. Paste two complete snapshots or load the example pair to reproduce the command-line result. Unapplied edits disable exports until you compare or discard them.
+4. **Save diff** downloads the same result format as the CLI. The file contains record identifiers. It omits revision values. Keep your original snapshots for those values.
+
+The page keeps edits in memory. It sends no data to a service. Keep credentials and sensitive data out of the examples. A missing record could indicate a partial read or a change of access. A match cannot authorize a write.
+
+### Repeat the browser checks
+
+```sh
+node packages/entity-kit/examples/browser/check.mjs
+```
+
+Open the separate `check.html` file at a wide and narrow window size. Reload after resizing. Look for **PASS** in the title and the list of completed checks. It uses the same page with a synthetic test runner that checks the download contents in memory. The ordinary comparison file excludes that runner.
 
 ## Keep a query separate from a decision
 
