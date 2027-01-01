@@ -1,6 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const wide = () => document.documentElement.scrollWidth === innerWidth;
+const wide = () => document.documentElement.scrollWidth <= document.documentElement.clientWidth;
 
 export async function runChecks() {
   const click = (id) => $(id).click();
@@ -121,6 +121,14 @@ export async function runChecks() {
       getComputedStyle(revs[1]).whiteSpace === "pre-wrap",
     "visible revision spaces",
   );
+  click("edit");
+  $("before").value = "\ufeff" + JSON.stringify(a);
+  const invisible = structuredClone(a);
+  invisible.items[0].revision = "1\u200b8";
+  put("after", invisible);
+  click("compare");
+  check(!$("inputs").open && view().revised[0].id === "mug", "one leading UTF-8 byte order mark");
+  check($("rows").innerText.includes("1\\u200b8"), "visible zero-width revision change");
   click("edit");
   const many = {
     schema: a.schema,

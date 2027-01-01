@@ -29,7 +29,7 @@ const pretty = (value) => JSON.stringify(value, null, 2);
 const identityOf = (ref) => JSON.stringify([ref.app, ref.binding, ref.kind, ref.id]);
 const quoted = (value) =>
   JSON.stringify(value).replace(
-    /[\u0085\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu,
+    /[\u0085\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/gu,
     (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
   );
 const scopeOf = ({ app, binding, kind }) => quoted([app, binding, kind]);
@@ -216,7 +216,7 @@ export function mount(
   function readInput(id, side) {
     let value;
     try {
-      value = JSON.parse(byId(id).value);
+      value = JSON.parse(byId(id).value.replace(/^\ufeff/u, ""));
     } catch {
       throw Error(side + " selection isn’t valid JSON. Check quotes, commas and brackets.");
     }
@@ -289,5 +289,6 @@ export function mount(
   });
   watch("save", () => download(shown, saveName));
   watch("download", () => download(report, "diff.json"));
+  markPending(false);
   render();
 }
