@@ -1,0 +1,13 @@
+{
+  "schema": "archway.entity-selection.v1",
+  "items": [
+    {
+      "ref": { "app": "commerce", "binding": "demo", "kind": "product", "id": "mug" },
+      "revision": "19"
+    },
+    {
+      "ref": { "app": "commerce", "binding": "demo", "kind": "product", "id": "pack" },
+      "revision": "01"
+    }
+  ]
+}

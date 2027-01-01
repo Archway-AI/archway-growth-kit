@@ -28,6 +28,28 @@ When no metrics row was returned, `metricsStatus` is `"absent"` and the fields a
 
 The example has no write path. This experimental workspace package has no npm release.
 
+## Compare your own files
+
+Use two complete, authorized snapshots in the [selection format](selection.schema.json). Each file holds one JSON object. Run the [comparison script](examples/compare.mjs) from the repository root with Node.js 24.11 or newer. It reads local files and needs no install.
+
+```sh
+node packages/entity-kit/examples/compare.mjs \
+  packages/entity-kit/examples/selections/saved.json \
+  packages/entity-kit/examples/selections/live.json
+```
+
+The [saved](examples/selections/saved.json) and [live](examples/selections/live.json) files have the same number of items. The result identifies `pack` as added, `lamp` as removed and `mug` as revised. Check the snapshots for the two revisions. Reordering the same items alone produces a match.
+
+For a CI check, put `--check` before the paths. Both modes write the same JSON to standard output. The result includes record identifiers. Keep it out of public logs if those identifiers are sensitive.
+
+| Result                                              | Default exit code | With `--check` |
+| --------------------------------------------------- | ----------------- | -------------- |
+| Same references and revisions                       | 0                 | 0              |
+| Added, removed or revised records                   | 0                 | 2              |
+| Bad arguments, unreadable file or invalid selection | 1                 | 1              |
+
+Treat a read error separately from a change. Errors go to standard error. The comparator cannot tell whether either read was partial or whether access changed. A match alone never authorizes execution.
+
 ## Keep a query separate from a decision
 
 Use an owner's paginated read to populate a view. Resolve the user's chosen rows into a snapshot. A client may save the query for a dashboard. It must keep a pending decision tied to the exact snapshot.

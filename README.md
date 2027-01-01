@@ -53,9 +53,19 @@ flowchart LR
 
 ## Quickstarts
 
-### Try a revision check without installing dependencies
+### Compare two snapshots without installing dependencies
 
-Run this from a checkout with Node.js 24.11 or later.
+Two product lists each contain two records. Would you run the same job on both? Try this with Node.js 24.11 or later from the repository root.
+
+```sh
+node packages/entity-kit/examples/compare.mjs \
+  packages/entity-kit/examples/selections/saved.json \
+  packages/entity-kit/examples/selections/live.json
+```
+
+The pack joined, the lamp left and the mug changed revision. Replace the sample paths with your own [selection files](packages/entity-kit/README.md#compare-your-own-files) or add `--check` before the paths to exit with code 2 when anything changes.
+
+### Review a draft promotion
 
 ```sh
 node packages/entity-kit/examples/selection.mjs --summary

@@ -1,0 +1,9 @@
+{
+  "schema": "archway.entity-selection.v1",
+  "items": [
+    {
+      "ref": { "app": "commerce", "binding": "demo", "kind": "product", "id": "private-example" },
+      "revision": 19
+    }
+  ]
+}
