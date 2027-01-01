@@ -11,7 +11,12 @@ function pin(id: unknown, revision: unknown = first.revision) {
 }
 
 function vector(name: string, input: unknown, outcome: "valid" | "invalid" | "schema-only") {
-  return { name, input, schemaValid: outcome !== "invalid", parserValid: outcome === "valid" };
+  return {
+    name,
+    inputJson: JSON.stringify(input),
+    schemaValid: outcome !== "invalid",
+    parserValid: outcome === "valid",
+  };
 }
 
 export const strings: [name: string, value: string, valid: boolean][] = [

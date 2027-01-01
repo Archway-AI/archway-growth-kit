@@ -91,7 +91,9 @@ From the repository root, export the [test cases](test/vectors.ts) as JSON. The 
 node packages/entity-kit/test/vectors.ts
 ```
 
-For each case, validate `input` against the schema and compare the result with `schemaValid`. Then enforce the scope and uniqueness rules and compare with `parserValid`. The schema alone accepts a change of app, binding or kind within a selection. It also accepts the same ID with two revisions. A conforming client rejects all four cases.
+Each case stores its selection as JSON text in `inputJson`. Decode it separately so that invalid Unicode in a negative case cannot prevent a client from loading the rest of the suite. A decoder that rejects an unpaired surrogate can count that case as rejected at both stages. Never substitute replacement characters.
+
+Validate the decoded selection against the schema and compare the result with `schemaValid`. Then enforce the scope and uniqueness rules and compare with `parserValid`. The schema alone accepts a change of app, binding or kind within a selection. It also accepts the same ID with two revisions. A conforming client rejects all four cases.
 
 The [Python example](test/conformance.py) needs Python 3 and a `jsonschema` installation with Draft 2020-12 support. The normal TypeScript tests run without Python.
 

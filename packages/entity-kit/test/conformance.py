@@ -22,7 +22,7 @@ if not vectors:
 
 failures = []
 for case in vectors:
-    value = case["input"]
+    value = json.loads(case["inputJson"])
     schema_valid = validator.is_valid(value)
     parser_valid = schema_valid and single_scope_and_unique_ids(value)
     if schema_valid != case["schemaValid"] or parser_valid != case["parserValid"]:
