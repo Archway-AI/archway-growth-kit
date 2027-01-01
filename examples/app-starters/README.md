@@ -20,5 +20,5 @@ npx @archwayai/app-cli validate ./my-app
 # Live-sync edits to a Shadow store
 ARCHWAY_ADMIN_TOKEN=... npx @archwayai/app-cli dev ./my-app \
   --target https://commerce-stg.example.com \
-  --org-id <shadow-org-uuid>
+  --org-id "$SHADOW_ORG_ID"
 ```

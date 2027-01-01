@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- `@archwayai/app-cli`: bumped to `0.1.1` and replaced the `<shadow-org-uuid>` shell redirection placeholder in `packages/app-cli/README.md` and starter docs with valid shell syntax (`"$SHADOW_ORG_ID"`).
 - `@archwayai/host-kit`: the Shopify shell no longer requests `write_discounts` when a store turns on Reviews, which cannot create discount codes. Convert still requests it, so the app manifest is unchanged.
 - CI: wired a `postgres:18` service container with `DATABASE_URL` into `.github/workflows/ci.yml` so `@archwayai/workflow-kit`'s real PostgreSQL 18 `SKIP LOCKED` / `READ COMMITTED` concurrency suite (`packages/workflow-kit/test/postgres-runner.pg.test.ts`) runs on every pull request and `main` push across Node 24 and Node 26.
 

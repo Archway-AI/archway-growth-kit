@@ -12,7 +12,7 @@ import {
 } from "./manifest.ts";
 import { scaffoldStarterApp, STARTER_TEMPLATES, type StarterTemplate } from "./starters.ts";
 
-export const CLI_VERSION = "0.1.0";
+export const CLI_VERSION = "0.1.1";
 
 const HELP_TEXT = `Usage:
   archway-app init <dir> --template <function|webhook|console-studio> [--slug <slug>] [--name <name>] [--force] [--json]

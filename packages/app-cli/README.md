@@ -18,7 +18,7 @@ npx @archwayai/app-cli plan ./my-app --hosts commerce,convert,campaigns,subscrip
 # Live-sync local working tree edits to a Shadow Commerce store and Estate Shadow hosts
 ARCHWAY_ADMIN_TOKEN=... npx @archwayai/app-cli dev ./my-app \
   --target https://commerce-stg.example.com \
-  --org-id <shadow-org-uuid> \
+  --org-id "$SHADOW_ORG_ID" \
   --convert-url https://convert-stg.example.com \
   --campaigns-url https://campaigns-stg.example.com \
   --subscriptions-url https://subscriptions-stg.example.com
