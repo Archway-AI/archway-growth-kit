@@ -644,17 +644,17 @@
           <h2>Simulate live changes</h2>
           <small>Synthetic data · 12 saved products</small>
           <label
-            ><input type="checkbox" id="add" checked /><span
-              ><b>Compass qualifies</b><small>Stock reaches 50 units.</small></span
+            ><input type="checkbox" autocomplete="off" id="add" checked /><span
+              ><b>Compass qualifies</b><small>Meets the 50-unit minimum.</small></span
             ></label
           >
           <label
-            ><input type="checkbox" id="revise" checked /><span
+            ><input type="checkbox" autocomplete="off" id="revise" checked /><span
               ><b>Field mug changes</b><small>Revision 18 becomes 19.</small></span
             ></label
           >
           <label
-            ><input type="checkbox" id="remove" /><span
+            ><input type="checkbox" autocomplete="off" id="remove" /><span
               ><b>Headlamp drops out</b><small>Stock falls below the cutoff.</small></span
             ></label
           >
@@ -676,7 +676,7 @@
           <div class="counter" id="counts"></div>
         </div>
         <div class="bar tools">
-          <label><input type="checkbox" id="all" /> Include unchanged</label
+          <label><input type="checkbox" autocomplete="off" id="all" /> Include unchanged</label
           ><button id="inspect">View diff JSON</button>
         </div>
         <div role="table" aria-label="Record revisions">

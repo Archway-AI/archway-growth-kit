@@ -23,7 +23,16 @@ export async function runChecks() {
     $(id).value = JSON.stringify(obj);
     $(id).dispatchEvent(new Event("input"));
   };
-  click("reset");
+  check(
+    $("explain").textContent.startsWith("12 saved · 13 live") &&
+      $("add").checked &&
+      $("revise").checked &&
+      !$("remove").checked &&
+      !$("all").checked &&
+      !$("inspect").disabled &&
+      !$("download").disabled,
+    "first view matches the walkthrough",
+  );
   check(wide(), "fits " + innerWidth);
   check($("cue").textContent.includes("Headlamp"), "swap is discoverable");
   check(
@@ -129,6 +138,14 @@ export async function runChecks() {
   click("compare");
   check(!$("inputs").open && view().revised[0].id === "mug", "one leading UTF-8 byte order mark");
   check($("rows").innerText.includes("1\\u200b8"), "visible zero-width revision change");
+  click("edit");
+  invisible.items[0].revision = "1\u00ad8\u00a0\ufe0f\u{e0100}";
+  put("after", invisible);
+  click("compare");
+  check(
+    $("rows").innerText.includes("1\\u00ad8\\u00a0\\ufe0f\\udb40\\udd00"),
+    "soft hyphens, nonbreaking spaces and variation selectors",
+  );
   click("edit");
   const many = {
     schema: a.schema,

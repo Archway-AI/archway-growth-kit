@@ -28,9 +28,13 @@ const watch = (id, fn) => byId(id).addEventListener("click", fn);
 const pretty = (value) => JSON.stringify(value, null, 2);
 const identityOf = (ref) => JSON.stringify([ref.app, ref.binding, ref.kind, ref.id]);
 const quoted = (value) =>
-  JSON.stringify(value).replace(
-    /[\u0085\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/gu,
-    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+  JSON.stringify(value).replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Z}\u0085]/gu, (c) =>
+    c === " "
+      ? c
+      : c
+          .split("")
+          .map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"))
+          .join(""),
   );
 const scopeOf = ({ app, binding, kind }) => quoted([app, binding, kind]);
 const elem = (tag, content, cn = "") => {
