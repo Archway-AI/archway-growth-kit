@@ -14,7 +14,7 @@ Zero-host `archway.app.v1` GitHub-repo app for Archway Commerce (no server requi
 
 ```bash
 npx @archwayai/app-cli validate .
-npx @archwayai/app-cli dev . --target http://127.0.0.1:4318 --org-id <shadow-org-uuid>
+npx @archwayai/app-cli dev . --target http://127.0.0.1:4318 --org-id "$SHADOW_ORG_ID"
 ```
 
 ## Install in production

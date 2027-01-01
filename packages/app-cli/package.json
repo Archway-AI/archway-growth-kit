@@ -1,6 +1,6 @@
 {
   "name": "@archwayai/app-cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "Apache-2.0",
   "author": "Archway AI",
   "description": "Zero-dependency CLI and SDK for archway.app.v1 GitHub-repo apps: scaffold starters, validate manifests & artifact hashes, plan multi-host installs, and live-sync to Shadow stores",
