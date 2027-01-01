@@ -20,6 +20,14 @@ describe("selection wire format", () => {
       maxItems: 1000,
       uniqueItems: true,
     });
+    const token = { $ref: "#/$defs/Opaque" };
+    expect(schema.$defs.PinnedEntity.properties.revision).toEqual(token);
+    expect(schema.$defs.EntityRef.properties).toEqual({
+      app: token,
+      binding: token,
+      kind: token,
+      id: token,
+    });
     expect(schema.$defs.Opaque).toMatchObject({ type: "string", minLength: 1, maxLength: 256 });
   });
 

@@ -49,9 +49,20 @@ Use an owner's paginated read to populate a view. Resolve the user's chosen rows
 }
 ```
 
-- `parseEntityRef(value)` returns a frozen copy of a reference. Every field is part of its identity. Keep owner IDs and revisions as opaque strings, including leading zeros. Use 1–256 Unicode scalar values, with no ASCII controls or DEL. Reject outer whitespace as defined by JavaScript `trim()`. Other languages can differ, for example on U+0085.
+- `parseEntityRef(value)` returns a frozen copy of a reference. Every field is part of its identity. Keep owner IDs and revisions as opaque strings, including leading zeros. Use 1–256 Unicode scalar values, with no ASCII controls or DEL. Reject outer whitespace as defined by JavaScript `trim()`. U+0085 is allowed, even at the edges. Some languages trim it.
 - `parseResolvedSelection(value)` copies and deeply freezes 1–1,000 revision-pinned items. Each selection covers one application, binding and kind. Use separate selections for separate owners. The upper bound limits the scope of a single review.
 - `compareSelection(expected, current)` validates both arguments. A change returns full references in `added`, `removed` and `revised`. Compare these as sets. Their order depends on the input. Input errors throw `TypeError` with a field path. Parse each input separately when you need to identify which read failed.
+
+For decoded JSON, parse each snapshot at the client boundary. Both parsers and the comparator are exported from the package root.
+
+```ts
+const before = parseResolvedSelection(savedPayload);
+const after = parseResolvedSelection(currentPayload);
+const difference = compareSelection(before, after);
+if (difference.status === "changed") {
+  console.log(difference.added, difference.removed, difference.revised);
+}
+```
 
 Stop on a failed, partial or empty read. Even if the owner confirms every record was deleted, this version cannot represent an empty selection. Discard the stale proposal and surface the owner's result.
 

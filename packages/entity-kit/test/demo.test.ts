@@ -118,7 +118,7 @@ it("summarizes the draft, exclusions and recheck in a narrow terminal", () => {
   expect(summary).toContain("The draft covers 12 products. The live query now matches 13.");
   expect(summary).toContain("Compass is a new match and stays out of the draft.");
   expect(summary).toContain("Field mug changed from revision 18 to 19. Recheck before approval.");
-  expect(summary).toContain("2 draft promotions");
+  expect(summary.split("\n")).toContain("2 draft promotions");
   expect(summary).toContain("Field mug at 10% off");
   expect(summary).toContain("Headlamp at 10% off");
   expect(summary).toContain("No actions executed.");
