@@ -4,20 +4,27 @@ A merchandiser reviews twelve products. Tomorrow, one changes and a thirteenth m
 
 ## Try the comparison
 
-Run this in a fresh checkout using Node.js 24.11 or newer. It needs no install, account, network or database.
+From the repository root, run this with Node.js 24.11 or newer. It needs no install, account, network or database.
 
 ```sh
-node packages/entity-kit/examples/selection.mjs
+node packages/entity-kit/examples/selection.mjs --summary
 ```
 
-The [example](examples/selection.mjs) prints JSON. It combines synthetic inventory and metrics, proposes two promotions in memory and simulates a second read. Its illustrative rule uses a conservative combination of stock, margin, conversion, sentiment and existing offers. When no metrics row was returned, `metricsStatus` is `"absent"` and the fields are omitted. On a `"present"` row, an unknown value is `null`, a measured zero is `0` and a known empty offer list is `[]`. Rates and discounts are in basis points.
+The [example](examples/selection.mjs) proposes two promotions from synthetic inventory and metrics, then simulates a second read. Compass now qualifies for the query. It stays outside the draft. Field mug changed after the draft was prepared, so review its proposed discount again.
 
-| Inspect                      | Expected result                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------- |
-| `draft.recommendations`      | Twelve rows. Field mug and Headlamp qualify for a draft 10% discount.           |
-| `liveQuery.comparison.added` | The newly eligible Compass, `prod_135`.                                         |
-| `comparison.added`           | Empty. Rechecking the draft reads only its original identities.                 |
-| `comparison.revised`         | Field mug, `prod_123`, changed from revision `18` to `19`. Refresh the preview. |
+Omit `--summary` for JSON. The draft records the original recommendations. Check the comparison before relying on them.
+
+The example proposes a discount when stock exceeds twice the last 30 days of sales, margin is at least 30%, conversion is below 2%, reviews are positive and no offer is active. These thresholds are illustrative. Rates and discounts use basis points.
+
+When no metrics row was returned, `metricsStatus` is `"absent"` and the fields are omitted. On a `"present"` row, an unknown value is `null`, a measured zero is `0` and a known empty offer list is `[]`.
+
+| JSON path                            | What to check                                                                      |
+| ------------------------------------ | ---------------------------------------------------------------------------------- |
+| `draft.recommendations`              | Twelve rows. Field mug and Headlamp qualify for a draft 10% discount.              |
+| `liveQuery.newMatches`               | Compass, `prod_135`, joined the live query.                                        |
+| `comparison.added`                   | Empty. The saved selection still has its original members.                         |
+| `comparison.revised`                 | The reference for Field mug, `prod_123`.                                           |
+| `expected.items` and `current.items` | Match the reference in each snapshot to see the revision change from `18` to `19`. |
 
 The example has no write path. This experimental workspace package has no npm release.
 
@@ -42,9 +49,11 @@ Use an owner's paginated read to populate a view. Resolve the user's chosen rows
 }
 ```
 
-- `parseEntityRef(value)` returns a frozen copy of a reference. Every field is part of its identity. Keep owner IDs and revisions as opaque strings, including leading zeros. Use 1–256 Unicode scalar values, without outer whitespace, ASCII controls or DEL.
+- `parseEntityRef(value)` returns a frozen copy of a reference. Every field is part of its identity. Keep owner IDs and revisions as opaque strings, including leading zeros. Use 1–256 Unicode scalar values, with no ASCII controls or DEL. Reject outer whitespace as defined by JavaScript `trim()`. Other languages can differ, for example on U+0085.
 - `parseResolvedSelection(value)` copies and deeply freezes 1–1,000 revision-pinned items. Each selection covers one application, binding and kind. Use separate selections for separate owners. The upper bound limits the scope of a single review.
-- `compareSelection(expected, current)` validates both arguments. Order is irrelevant. A change returns full references in `added`, `removed` and `revised`. Input errors throw `TypeError` with a field path. A failed, partial or empty read must stop the caller until it can obtain a complete authorized result.
+- `compareSelection(expected, current)` validates both arguments. A change returns full references in `added`, `removed` and `revised`. Compare these as sets. Their order depends on the input. Input errors throw `TypeError` with a field path. Parse each input separately when you need to identify which read failed.
+
+Stop on a failed, partial or empty read. Even if the owner confirms every record was deleted, this version cannot represent an empty selection. Discard the stale proposal and surface the owner's result.
 
 [JSON Schema](selection.schema.json) describes the wire format. Enable Unicode-aware regular expressions so that valid surrogate pairs count as one character. Other runtimes must additionally check that all items share the first item's app, binding and kind and that each ID occurs once, even across revisions. Keep this projection separate from existing app manifests.
 
@@ -61,4 +70,20 @@ pnpm install --frozen-lockfile --ignore-scripts
 pnpm --filter @archwayai/entity-kit build
 pnpm --filter @archwayai/entity-kit typecheck
 pnpm --filter @archwayai/entity-kit test
+```
+
+## Check another client
+
+From the repository root, export the [test cases](test/vectors.ts) as JSON. The command works before installing workspace dependencies.
+
+```sh
+node packages/entity-kit/test/vectors.ts
+```
+
+For each case, validate `input` against the schema and compare the result with `schemaValid`. Then enforce the scope and uniqueness rules and compare with `parserValid`. The schema alone accepts a change of app, binding or kind within a selection. It also accepts the same ID with two revisions. A conforming client rejects all four cases.
+
+The [Python example](test/conformance.py) needs Python 3 and a `jsonschema` installation with Draft 2020-12 support. The normal TypeScript tests run without Python.
+
+```sh
+node packages/entity-kit/test/vectors.ts | python3 -B packages/entity-kit/test/conformance.py
 ```

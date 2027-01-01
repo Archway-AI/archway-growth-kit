@@ -58,10 +58,10 @@ flowchart LR
 Run this from a checkout with Node.js 24.11 or later.
 
 ```sh
-node packages/entity-kit/examples/selection.mjs
+node packages/entity-kit/examples/selection.mjs --summary
 ```
 
-The synthetic catalog grows from twelve matching products to thirteen. The draft keeps the original twelve and flags a changed item. The [entity selection experiment](packages/entity-kit/README.md) is a private workspace package. It has no npm release or service requirement.
+The query adds Compass overnight. The original twelve products stay in the draft. Field mug changed, so its proposed discount needs another look. Omit `--summary` to get the complete JSON result. The [entity selection experiment](packages/entity-kit/README.md) is a private workspace package. It has no npm release or service requirement.
 
 ### PostgreSQL 18 tenant scoping (`@archwayai/pg-scope`)
 
